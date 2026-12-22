@@ -15,27 +15,35 @@ public class EmulatorActivity extends Activity {
     File rom; boolean snes, running, editMode, muted, smooth=true;
     double speed=1; long startedAt;
     GameView view; FrameLayout root; SharedPreferences prefs;
-    final Map<String,Button> pad=new LinkedHashMap<>();
+    final Map<String,PadView> pad=new LinkedHashMap<>();
     final Deque<byte[]> rewind=new ArrayDeque<>();
     int frameCount; AudioTrack audio; Thread gameThread;
     static final Object LOCK=new Object();
 
-    static class Def{String name;int id;float x,y,s;
-        Def(String n,int i,float x,float y,float s){name=n;id=i;this.x=x;this.y=y;this.s=s;}}
+    // kind: 0=círculo, 1=pastilla, 2=d-pad (una sola cruz), 3=círculo pequeño
+    static class Def{String name;int id,kind,color;float x,y,w,h;
+        Def(String n,int i,float x,float y,float w,float h,int kind,int color){
+            name=n;id=i;this.x=x;this.y=y;this.w=w;this.h=h;this.kind=kind;this.color=color;}}
+    static final int ORANGE=0xFFFF7A1A, RED=0xFFFF4B3E, YELLOW=0xFFFFC21A,
+        BLUE=0xFF3E9BFF, GREEN=0xFF37C978, GREY=0xFFB8BDC7;
     List<Def> defs(){
         List<Def> d=new ArrayList<>(Arrays.asList(
-            new Def("◀",Native.LEFT,.06f,.72f,.13f), new Def("▶",Native.RIGHT,.24f,.72f,.13f),
-            new Def("▲",Native.UP,.15f,.58f,.13f), new Def("▼",Native.DOWN,.15f,.86f,.13f),
-            new Def("B",Native.B,.72f,.80f,.15f), new Def("A",Native.A,.88f,.68f,.15f),
-            new Def("SELECT",Native.SELECT,.38f,.92f,.16f), new Def("START",Native.START,.56f,.92f,.16f),
-            new Def("☰",-1,.94f,.06f,.11f), new Def("↶",-2,.06f,.06f,.11f)));
-        if(snes){ d.add(new Def("Y",Native.Y,.60f,.68f,.15f));
-                  d.add(new Def("X",Native.X,.76f,.54f,.15f));
-                  d.add(new Def("L",Native.L,.08f,.34f,.16f));
-                  d.add(new Def("R",Native.R,.88f,.34f,.16f)); }
+            new Def("D-PAD",-3,.145f,.72f,142,142,2,ORANGE),
+            new Def("B",Native.B,snes?.74f:.73f,.81f,68,68,0,snes?YELLOW:RED),
+            new Def("A",Native.A,.885f,.665f,68,68,0,RED),
+            new Def("SELECT",Native.SELECT,.405f,.935f,92,38,1,GREY),
+            new Def("START",Native.START,.575f,.935f,92,38,1,GREY),
+            new Def("☰",-1,.945f,.075f,46,46,3,ORANGE),
+            new Def("↶",-2,.055f,.075f,46,46,3,ORANGE)));
+        if(snes){ d.add(new Def("Y",Native.Y,.595f,.665f,60,60,0,GREEN));
+                  d.add(new Def("X",Native.X,.74f,.52f,60,60,0,BLUE));
+                  d.add(new Def("L",Native.L,.085f,.30f,78,42,1,GREY));
+                  d.add(new Def("R",Native.R,.915f,.30f,78,42,1,GREY)); }
         return d;
     }
-    String key(){ return (snes?"snes_":"nes_")+(getResources().getConfiguration().orientation); }
+    // v11: posiciones nuevas; se descartan las del diseño cuadrado anterior
+    String key(){ return "v11_"+(snes?"snes_":"nes_")+(getResources().getConfiguration().orientation); }
+    float dp(float v){ return v*getResources().getDisplayMetrics().density; }
 
     @Override protected void onCreate(Bundle b){
         super.onCreate(b); prefs=getSharedPreferences("orange",MODE_PRIVATE);
@@ -62,58 +70,174 @@ public class EmulatorActivity extends Activity {
         return true;
     }
     void buildPad(){
-        for(Button old:pad.values()) root.removeView(old); pad.clear();
-        float global=prefs.getFloat("pad_size",1f), alpha=prefs.getFloat("pad_alpha",.75f);
+        for(PadView old:pad.values()) root.removeView(old); pad.clear();
+        float alpha=prefs.getFloat("pad_alpha",.92f);
         for(Def d:defs()){
-            Button btn=new Button(this); btn.setText(d.name); btn.setAllCaps(false);
-            btn.setTextColor(Color.WHITE); btn.setAlpha(alpha);
-            btn.setBackgroundColor(Color.argb(110,255,110,0));
+            PadView btn=new PadView(this,d); btn.setAlpha(alpha);
             float x=prefs.getFloat(key()+"_x_"+d.name,d.x), y=prefs.getFloat(key()+"_y_"+d.name,d.y);
-            float s=prefs.getFloat(key()+"_s_"+d.name,d.s)*global;
-            btn.setTag(new float[]{x,y,s,d.id});
-            btn.setOnTouchListener((v,ev)->padTouch(d,btn,ev));
+            float sc=prefs.getFloat(key()+"_s_"+d.name,1f);
+            btn.setTag(new float[]{x,y,sc,d.id});
             pad.put(d.name,btn); root.addView(btn);
         }
         root.post(this::layoutPad);
     }
     void layoutPad(){
         int W=root.getWidth(),H=root.getHeight(); if(W==0)return;
-        for(Button btn:pad.values()){
-            float[] t=(float[])btn.getTag();
-            int size=Math.max(96,(int)(Math.min(W,H)*t[2]*1.6f));
-            FrameLayout.LayoutParams lp=new FrameLayout.LayoutParams(size,size);
-            lp.leftMargin=clamp((int)(t[0]*W-size/2),0,Math.max(0,W-size));
-            lp.topMargin=clamp((int)(t[1]*H-size/2),0,Math.max(0,H-size));
+        float global=prefs.getFloat("pad_size",1f);
+        for(Map.Entry<String,PadView> e:pad.entrySet()){
+            PadView btn=e.getValue(); float[] t=(float[])btn.getTag();
+            int w=Math.round(dp(btn.def.w)*t[2]*global);
+            int h=Math.round(dp(btn.def.h)*t[2]*global);
+            w=Math.min(w,W); h=Math.min(h,H);
+            FrameLayout.LayoutParams lp=new FrameLayout.LayoutParams(w,h);
+            lp.leftMargin=clamp(Math.round(t[0]*W-w/2f),0,Math.max(0,W-w));
+            lp.topMargin=clamp(Math.round(t[1]*H-h/2f),0,Math.max(0,H-h));
             btn.setLayoutParams(lp);
         }
     }
     static int clamp(int v,int a,int b){return Math.max(a,Math.min(b,v));}
     float lastX,lastY,lastDist;
-    boolean padTouch(Def d,Button btn,MotionEvent ev){
+    boolean editTouch(Def d,PadView btn,MotionEvent ev){
         float[] t=(float[])btn.getTag();
-        if(editMode){
-            if(ev.getPointerCount()==2){
-                float dist=(float)Math.hypot(ev.getX(0)-ev.getX(1),ev.getY(0)-ev.getY(1));
-                if(ev.getActionMasked()==MotionEvent.ACTION_POINTER_DOWN)lastDist=dist;
-                else if(lastDist>0){ t[2]=Math.max(.06f,Math.min(.30f,t[2]*dist/lastDist)); lastDist=dist;
-                    savePad(d,t); layoutPad(); }
-                return true;
-            }
-            if(ev.getAction()==MotionEvent.ACTION_DOWN){lastX=ev.getRawX();lastY=ev.getRawY();}
-            else if(ev.getAction()==MotionEvent.ACTION_MOVE){
-                t[0]+= (ev.getRawX()-lastX)/Math.max(1,root.getWidth());
-                t[1]+= (ev.getRawY()-lastY)/Math.max(1,root.getHeight());
-                t[0]=Math.max(0,Math.min(1,t[0])); t[1]=Math.max(0,Math.min(1,t[1]));
-                lastX=ev.getRawX(); lastY=ev.getRawY(); savePad(d,t); layoutPad();
-            }
+        if(ev.getPointerCount()==2){
+            float dist=(float)Math.hypot(ev.getX(0)-ev.getX(1),ev.getY(0)-ev.getY(1));
+            if(ev.getActionMasked()==MotionEvent.ACTION_POINTER_DOWN)lastDist=dist;
+            else if(lastDist>0){ t[2]=Math.max(.55f,Math.min(1.9f,t[2]*dist/lastDist)); lastDist=dist;
+                savePad(d,t); layoutPad(); }
             return true;
         }
-        if(d.id==-1){ if(ev.getAction()==MotionEvent.ACTION_DOWN)menu(); return true; }
-        if(d.id==-2){ if(ev.getAction()==MotionEvent.ACTION_DOWN)doRewind(); return true; }
-        if(ev.getAction()==MotionEvent.ACTION_DOWN){Native.setButton(d.id,true);vibrate();}
-        else if(ev.getAction()==MotionEvent.ACTION_UP||ev.getAction()==MotionEvent.ACTION_CANCEL)
-            Native.setButton(d.id,false);
+        if(ev.getAction()==MotionEvent.ACTION_DOWN){lastX=ev.getRawX();lastY=ev.getRawY();}
+        else if(ev.getAction()==MotionEvent.ACTION_MOVE){
+            t[0]+=(ev.getRawX()-lastX)/Math.max(1,root.getWidth());
+            t[1]+=(ev.getRawY()-lastY)/Math.max(1,root.getHeight());
+            t[0]=Math.max(0,Math.min(1,t[0])); t[1]=Math.max(0,Math.min(1,t[1]));
+            lastX=ev.getRawX(); lastY=ev.getRawY(); savePad(d,t); layoutPad();
+        }
         return true;
+    }
+
+    /** Control táctil dibujado a mano: redondo/pastilla, translúcido, con borde. */
+    class PadView extends View{
+        final Def def; boolean pressed;
+        final boolean[] dirs=new boolean[4]; // arriba, abajo, izquierda, derecha
+        final Paint fill=new Paint(Paint.ANTI_ALIAS_FLAG), stroke=new Paint(Paint.ANTI_ALIAS_FLAG),
+                    text=new Paint(Paint.ANTI_ALIAS_FLAG), shadow=new Paint(Paint.ANTI_ALIAS_FLAG);
+        PadView(Context c,Def d){ super(c); def=d;
+            stroke.setStyle(Paint.Style.STROKE); text.setColor(Color.WHITE);
+            text.setTypeface(Typeface.create(Typeface.DEFAULT,Typeface.BOLD));
+            text.setTextAlign(Paint.Align.CENTER); shadow.setColor(Color.argb(90,0,0,0));
+        }
+        int withAlpha(int color,int a){ return Color.argb(a,Color.red(color),Color.green(color),Color.blue(color)); }
+        @Override protected void onDraw(Canvas cv){
+            float w=getWidth(),h=getHeight(),cx=w/2f,cy=h/2f;
+            float inset=dp(3), r=Math.min(w,h)/2f-inset;
+            if(def.kind==2){ drawDpad(cv,w,h); return; }
+            // sombra suave
+            shadow.setColor(Color.argb(70,0,0,0));
+            if(def.kind==1) cv.drawRoundRect(inset,dp(5),w-inset,h-dp(1),h/2f,h/2f,shadow);
+            else cv.drawCircle(cx,cy+dp(2.5f),r,shadow);
+            // cuerpo translúcido: oscuro en reposo, color del botón al pulsar
+            fill.setColor(pressed?withAlpha(def.color,215):Color.argb(96,24,26,34));
+            stroke.setColor(withAlpha(def.color,pressed?255:190));
+            stroke.setStrokeWidth(dp(2));
+            if(def.kind==1){
+                RectF rect=new RectF(inset,inset,w-inset,h-inset);
+                cv.drawRoundRect(rect,h/2f,h/2f,fill);
+                cv.drawRoundRect(rect,h/2f,h/2f,stroke);
+            }else{
+                cv.drawCircle(cx,cy,r,fill);
+                cv.drawCircle(cx,cy,r,stroke);
+                stroke.setColor(Color.argb(45,255,255,255)); stroke.setStrokeWidth(dp(1.2f));
+                cv.drawCircle(cx,cy,r-dp(4),stroke);
+            }
+            float ts=def.kind==1?h*.36f:Math.min(w,h)*(def.kind==3?.42f:.40f);
+            text.setTextSize(ts);
+            text.setShadowLayer(dp(2),0,dp(1),Color.argb(160,0,0,0));
+            Paint.FontMetrics fm=text.getFontMetrics();
+            cv.drawText(def.name,cx,cy-(fm.ascent+fm.descent)/2f,text);
+            text.clearShadowLayer();
+        }
+        void drawDpad(Canvas cv,float w,float h){
+            float cx=w/2f,cy=h/2f,arm=Math.min(w,h)*.34f,half=arm/2f;
+            float l=dp(3),t=dp(3),r=w-dp(3),b=h-dp(3),rad=dp(14);
+            Path cross=new Path();
+            cross.moveTo(cx-half+rad,t);
+            cross.lineTo(cx+half-rad,t); cross.quadTo(cx+half,t,cx+half,t+rad);
+            cross.lineTo(cx+half,cy-half); cross.lineTo(r-rad,cy-half);
+            cross.quadTo(r,cy-half,r,cy-half+rad);
+            cross.lineTo(r,cy+half-rad); cross.quadTo(r,cy+half,r-rad,cy+half);
+            cross.lineTo(cx+half,cy+half); cross.lineTo(cx+half,b-rad);
+            cross.quadTo(cx+half,b,cx+half-rad,b);
+            cross.lineTo(cx-half+rad,b); cross.quadTo(cx-half,b,cx-half,b-rad);
+            cross.lineTo(cx-half,cy+half); cross.lineTo(l+rad,cy+half);
+            cross.quadTo(l,cy+half,l,cy+half-rad);
+            cross.lineTo(l,cy-half+rad); cross.quadTo(l,cy-half,l+rad,cy-half);
+            cross.lineTo(cx-half,cy-half); cross.lineTo(cx-half,t+rad);
+            cross.quadTo(cx-half,t,cx-half+rad,t); cross.close();
+            shadow.setColor(Color.argb(70,0,0,0));
+            cv.save(); cv.translate(0,dp(2.5f)); cv.drawPath(cross,shadow); cv.restore();
+            fill.setColor(Color.argb(104,24,26,34)); cv.drawPath(cross,fill);
+            // brazo pulsado en naranja
+            fill.setColor(withAlpha(ORANGE,200));
+            if(dirs[0])cv.drawRoundRect(cx-half,t,cx+half,cy,rad,rad,fill);
+            if(dirs[1])cv.drawRoundRect(cx-half,cy,cx+half,b,rad,rad,fill);
+            if(dirs[2])cv.drawRoundRect(l,cy-half,cx,cy+half,rad,rad,fill);
+            if(dirs[3])cv.drawRoundRect(cx,cy-half,r,cy+half,rad,rad,fill);
+            stroke.setColor(withAlpha(ORANGE,200)); stroke.setStrokeWidth(dp(2));
+            cv.drawPath(cross,stroke);
+            fill.setColor(Color.argb(70,255,255,255));
+            cv.drawCircle(cx,cy,arm*.20f,fill);
+            // flechas
+            fill.setColor(Color.argb(225,255,255,255));
+            float a=arm*.30f, off=Math.min(w,h)*.335f;
+            arrow(cv,cx,cy-off,0,a); arrow(cv,cx,cy+off,1,a);
+            arrow(cv,cx-off,cy,2,a); arrow(cv,cx+off,cy,3,a);
+        }
+        void arrow(Canvas cv,float x,float y,int dir,float a){
+            Path p=new Path();
+            if(dir==0){p.moveTo(x,y-a);p.lineTo(x-a*.8f,y+a*.7f);p.lineTo(x+a*.8f,y+a*.7f);}
+            else if(dir==1){p.moveTo(x,y+a);p.lineTo(x-a*.8f,y-a*.7f);p.lineTo(x+a*.8f,y-a*.7f);}
+            else if(dir==2){p.moveTo(x-a,y);p.lineTo(x+a*.7f,y-a*.8f);p.lineTo(x+a*.7f,y+a*.8f);}
+            else{p.moveTo(x+a,y);p.lineTo(x-a*.7f,y-a*.8f);p.lineTo(x-a*.7f,y+a*.8f);}
+            p.close(); cv.drawPath(p,fill);
+        }
+        void setDirs(boolean up,boolean down,boolean left,boolean right){
+            int[] ids={Native.UP,Native.DOWN,Native.LEFT,Native.RIGHT};
+            boolean[] now={up,down,left,right};
+            for(int i=0;i<4;i++) if(dirs[i]!=now[i]){dirs[i]=now[i];Native.setButton(ids[i],now[i]);}
+            invalidate();
+        }
+        @Override public boolean onTouchEvent(MotionEvent ev){
+            if(editMode) return editTouch(def,this,ev);
+            int act=ev.getActionMasked();
+            if(def.kind==2){
+                if(act==MotionEvent.ACTION_DOWN||act==MotionEvent.ACTION_MOVE){
+                    float dx=ev.getX()-getWidth()/2f, dy=ev.getY()-getHeight()/2f;
+                    float dead=Math.min(getWidth(),getHeight())*.14f;
+                    boolean was=dirs[0]||dirs[1]||dirs[2]||dirs[3];
+                    setDirs(dy<-dead,dy>dead,dx<-dead,dx>dead);
+                    if(!was&&(dirs[0]||dirs[1]||dirs[2]||dirs[3]))vibrate();
+                }else if(act==MotionEvent.ACTION_UP||act==MotionEvent.ACTION_CANCEL)
+                    setDirs(false,false,false,false);
+                return true;
+            }
+            if(def.id==-1){ if(act==MotionEvent.ACTION_DOWN){pressed=true;invalidate();menu();}
+                else if(act==MotionEvent.ACTION_UP||act==MotionEvent.ACTION_CANCEL){pressed=false;invalidate();}
+                return true; }
+            if(def.id==-2){ if(act==MotionEvent.ACTION_DOWN){pressed=true;invalidate();doRewind();}
+                else if(act==MotionEvent.ACTION_UP||act==MotionEvent.ACTION_CANCEL){pressed=false;invalidate();}
+                return true; }
+            if(act==MotionEvent.ACTION_DOWN){pressed=true;invalidate();
+                Native.setButton(def.id,true);vibrate();}
+            else if(act==MotionEvent.ACTION_MOVE){
+                boolean inside=ev.getX()>=-dp(18)&&ev.getX()<=getWidth()+dp(18)
+                    &&ev.getY()>=-dp(18)&&ev.getY()<=getHeight()+dp(18);
+                if(pressed!=inside){pressed=inside;invalidate();Native.setButton(def.id,inside);}
+            }
+            else if(act==MotionEvent.ACTION_UP||act==MotionEvent.ACTION_CANCEL){
+                pressed=false;invalidate();Native.setButton(def.id,false);}
+            return true;
+        }
     }
     void savePad(Def d,float[] t){ prefs.edit()
         .putFloat(key()+"_x_"+d.name,t[0]).putFloat(key()+"_y_"+d.name,t[1])
@@ -227,7 +351,7 @@ public class EmulatorActivity extends Activity {
         size.setProgress((int)(prefs.getFloat("pad_size",1)*50)); col.addView(size);
         TextView t2=new TextView(this); t2.setText("Opacidad"); col.addView(t2);
         SeekBar alpha=new SeekBar(this); alpha.setMax(100);
-        alpha.setProgress((int)(prefs.getFloat("pad_alpha",.75f)*100)); col.addView(alpha);
+        alpha.setProgress((int)(prefs.getFloat("pad_alpha",.92f)*100)); col.addView(alpha);
         new AlertDialog.Builder(this).setTitle("Editar controles").setView(col)
             .setPositiveButton("Listo",(d,w)->{editMode=false;
                 prefs.edit().putFloat("pad_size",Math.max(.5f,size.getProgress()/50f))
