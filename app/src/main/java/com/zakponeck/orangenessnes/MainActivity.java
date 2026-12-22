@@ -158,7 +158,7 @@ public class MainActivity extends Activity {
     }
     void credits(){
         new AlertDialog.Builder(this).setTitle("Créditos")
-            .setMessage("Orange NES+SNES de zakponeck.\n\nNES: FCEUmm (libretro), GPL-2.0.\n"+
+            .setMessage("Orange NES+SNES de zakponeck\nvargvikernes05@gmail.com\n\nNES: FCEUmm (libretro), GPL-2.0.\n"+
             "SNES: bsnes-mercury (libretro), GPL-3.0.\nPuente libretro propio.\n\n"+
             "No incluye juegos, ROMs ni BIOS. Usa solo copias de tus propios cartuchos.")
             .setPositiveButton("OK",null).show();
