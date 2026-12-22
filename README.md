@@ -21,13 +21,14 @@ Créditos también en la app: botón **⚙ Ajustes** en la pantalla principal.
   perfil RetroAchievements, estadísticas, skins, shaders CRT/LCD/scanlines/
   saturado/viñeta, grabación **MP4** 10 s, notas/guías offline, acceso directo
   por juego y volumen por juego.
+- **v1.3.1 (pulido):** controles con mínimo táctil de 48dp (SELECT/START/L/R/☰/↶
+  más grandes), controles siempre dentro de la zona segura (barras/corte de
+  pantalla, sin recorte al mover/redimensionar), biblioteca con medidas en dp,
+  botones ≥48dp, estado vacío claro y dibujo sin asignaciones por fotograma.
 - APK universal: arm64-v8a, armeabi-v7a, x86_64 y x86. Android 7+.
-- **GitHub Actions:** workflow listo en `docs/build.yml` y secrets de firma ya
-  configurados; falta moverlo a `.github/workflows/build.yml` con un acceso con
-  permiso `workflow` (el token actual no lo tiene y GitHub rechaza el push).
-  Al activarlo, compila en cada push a `main` y publica el APK firmado en
-  **GitHub Releases** al etiquetar `v*`. Mientras tanto el APK se compila con
-  `./build.sh` y se publica en Releases con la misma firma.
+- **GitHub Actions:** workflow activo en `.github/workflows/build.yml`;
+  compila el APK firmado en cada push a `main` y lo sube como artefacto.
+  Los APK de **GitHub Releases** se publican con la misma firma.
 
 **No incluye juegos, ROMs ni BIOS.** Usa solo copias de tus propios cartuchos.
 Formatos: `.nes .fds .unf .unif` y `.sfc .smc .fig .swc .bs` (también dentro de ZIP).

@@ -17,6 +17,7 @@ public class EmulatorActivity extends Activity {
     File rom; boolean snes, running, editMode, muted, smooth=true;
     double speed=1; long startedAt;
     GameView view; FrameLayout root; SharedPreferences prefs;
+    int insetL,insetT,insetR,insetB; // zona segura: los controles nunca quedan bajo barras/corte
     final Map<String,PadView> pad=new LinkedHashMap<>();
     final Deque<byte[]> rewind=new ArrayDeque<>();
     int frameCount; AudioTrack audio; Thread gameThread;
@@ -42,14 +43,14 @@ public class EmulatorActivity extends Activity {
             new Def("D-PAD",-3,.145f,.72f,142,142,2,ORANGE),
             new Def("B",Native.B,snes?.74f:.73f,.81f,68,68,0,snes?YELLOW:RED),
             new Def("A",Native.A,.885f,.665f,68,68,0,RED),
-            new Def("SELECT",Native.SELECT,.405f,.935f,92,38,1,GREY),
-            new Def("START",Native.START,.575f,.935f,92,38,1,GREY),
-            new Def("☰",-1,.945f,.075f,46,46,3,ORANGE),
-            new Def("↶",-2,.055f,.075f,46,46,3,ORANGE)));
+            new Def("SELECT",Native.SELECT,.405f,.925f,96,48,1,GREY),
+            new Def("START",Native.START,.575f,.925f,96,48,1,GREY),
+            new Def("☰",-1,.94f,.075f,52,52,3,ORANGE),
+            new Def("↶",-2,.06f,.075f,52,52,3,ORANGE)));
         if(snes){ d.add(new Def("Y",Native.Y,.595f,.665f,60,60,0,GREEN));
                   d.add(new Def("X",Native.X,.74f,.52f,60,60,0,BLUE));
-                  d.add(new Def("L",Native.L,.085f,.30f,78,42,1,GREY));
-                  d.add(new Def("R",Native.R,.915f,.30f,78,42,1,GREY)); }
+                  d.add(new Def("L",Native.L,.09f,.30f,84,48,1,GREY));
+                  d.add(new Def("R",Native.R,.91f,.30f,84,48,1,GREY)); }
         return d;
     }
     // v11: posiciones nuevas; se descartan las del diseño cuadrado anterior
@@ -61,6 +62,10 @@ public class EmulatorActivity extends Activity {
         rom=new File(getIntent().getStringExtra("rom")); snes=getIntent().getBooleanExtra("snes",false);
         root=new FrameLayout(this); root.setBackgroundColor(Color.BLACK);
         view=new GameView(this); root.addView(view,new FrameLayout.LayoutParams(-1,-1));
+        root.setOnApplyWindowInsetsListener((v,in)->{
+            insetL=in.getSystemWindowInsetLeft(); insetT=in.getSystemWindowInsetTop();
+            insetR=in.getSystemWindowInsetRight(); insetB=in.getSystemWindowInsetBottom();
+            layoutPad(); return in; });
         setContentView(root);
         buildPad();
         if(!loadCore()){ toast("No se pudo cargar el núcleo"); finish(); return; }
@@ -92,6 +97,8 @@ public class EmulatorActivity extends Activity {
         float alpha=prefs.getFloat("pad_alpha",.92f);
         for(Def d:defs()){
             PadView btn=new PadView(this,d); btn.setAlpha(alpha);
+            btn.setContentDescription(d.id==-1?"Menú del juego":d.id==-2?"Rewind":"Botón "+d.name);
+            btn.setFocusable(true);
             float x=prefs.getFloat(key()+"_x_"+d.name,d.x), y=prefs.getFloat(key()+"_y_"+d.name,d.y);
             float sc=prefs.getFloat(key()+"_s_"+d.name,1f);
             btn.setTag(new float[]{x,y,sc,d.id});
@@ -104,12 +111,15 @@ public class EmulatorActivity extends Activity {
         float global=prefs.getFloat("pad_size",1f);
         for(Map.Entry<String,PadView> e:pad.entrySet()){
             PadView btn=e.getValue(); float[] t=(float[])btn.getTag();
-            int w=Math.round(dp(btn.def.w)*t[2]*global);
-            int h=Math.round(dp(btn.def.h)*t[2]*global);
-            w=Math.min(w,W); h=Math.min(h,H);
+            // mínimo táctil 48dp aunque el usuario reduzca el tamaño visual
+            int w=Math.max(Math.round(dp(48)),Math.round(dp(btn.def.w)*t[2]*global));
+            int h=Math.max(Math.round(dp(48)),Math.round(dp(btn.def.h)*t[2]*global));
+            int availW=Math.max(1,W-insetL-insetR), availH=Math.max(1,H-insetT-insetB);
+            w=Math.min(w,availW); h=Math.min(h,availH);
             FrameLayout.LayoutParams lp=new FrameLayout.LayoutParams(w,h);
-            lp.leftMargin=clamp(Math.round(t[0]*W-w/2f),0,Math.max(0,W-w));
-            lp.topMargin=clamp(Math.round(t[1]*H-h/2f),0,Math.max(0,H-h));
+            // sin recorte: siempre dentro de la zona segura visible
+            lp.leftMargin=clamp(Math.round(t[0]*W-w/2f),insetL,Math.max(insetL,W-insetR-w));
+            lp.topMargin=clamp(Math.round(t[1]*H-h/2f),insetT,Math.max(insetT,H-insetB-h));
             btn.setLayoutParams(lp);
         }
     }
@@ -175,7 +185,7 @@ public class EmulatorActivity extends Activity {
                 stroke.setColor(Color.argb(45,255,255,255)); stroke.setStrokeWidth(dp(1.2f));
                 cv.drawCircle(cx,cy,r-dp(4),stroke);
             }
-            float ts=def.kind==1?h*.36f:Math.min(w,h)*(def.kind==3?.42f:.40f);
+            float ts=def.kind==1?Math.min(h*.34f,dp(17)):Math.min(w,h)*(def.kind==3?.42f:.40f);
             text.setTextSize(ts);
             text.setShadowLayer(dp(2),0,dp(1),Color.argb(160,0,0,0));
             Paint.FontMetrics fm=text.getFontMetrics();
@@ -326,6 +336,7 @@ public class EmulatorActivity extends Activity {
     }
     class GameView extends View{
         final ByteBuffer buf=ByteBuffer.allocateDirect(512*512*2).order(ByteOrder.nativeOrder());
+        final Paint framePaint=new Paint(); // reutilizado: sin asignaciones por fotograma
         Bitmap bmp; int bw,bh;
         GameView(Context c){super(c);}
         @Override protected void onDraw(Canvas cv){
@@ -336,7 +347,7 @@ public class EmulatorActivity extends Activity {
             buf.rewind(); buf.limit(w*h*2); bmp.copyPixelsFromBuffer(buf);
             float scale=Math.min((float)getWidth()/w,(float)getHeight()/h);
             float dw=w*scale,dh=h*scale,x=(getWidth()-dw)/2,y=(getHeight()-dh)/2;
-            Paint p=new Paint(); p.setFilterBitmap(smooth);
+            Paint p=framePaint; p.reset(); p.setFilterBitmap(smooth);
             if(shader==4){ ColorMatrix cm=new ColorMatrix(); cm.setSaturation(1.6f);
                 p.setColorFilter(new ColorMatrixColorFilter(cm)); }
             cv.drawBitmap(bmp,null,new RectF(x,y,x+dw,y+dh),p);
@@ -347,9 +358,10 @@ public class EmulatorActivity extends Activity {
             }
         }
     }
+    final Paint shaderPaint=new Paint();
     void drawShader(Canvas cv,float x,float y,float dw,float dh){
         if(shader==0||shader==4)return;
-        Paint sp=new Paint();
+        Paint sp=shaderPaint; sp.reset();
         if(shader==1||shader==3){ // CRT / scanlines
             sp.setColor(Color.argb(shader==1?70:100,0,0,0));
             float step=Math.max(3,dh/120f);

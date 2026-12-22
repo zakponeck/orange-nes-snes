@@ -24,6 +24,7 @@ public class MainActivity extends Activity {
     String filter="Todos"; File coverTarget;
     EditText search; ListView list; TextView status; SharedPreferences prefs;
 
+    int dp(float v){ return Math.round(v*getResources().getDisplayMetrics().density); }
     File romsDir(){ File f=new File(getFilesDir(),"roms"); f.mkdirs(); return f; }
     static boolean isSnes(File f){ String n=f.getName().toLowerCase(Locale.ROOT);
         return n.endsWith(".sfc")||n.endsWith(".smc")||n.endsWith(".fig")||n.endsWith(".swc")||n.endsWith(".bs"); }
@@ -33,7 +34,13 @@ public class MainActivity extends Activity {
     @Override protected void onCreate(Bundle b){
         super.onCreate(b); prefs=getSharedPreferences("orange",MODE_PRIVATE);
         LinearLayout root=new LinearLayout(this); root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(Color.rgb(24,20,28)); root.setPadding(24,36,24,16);
+        root.setBackgroundColor(Color.rgb(24,20,28));
+        root.setPadding(dp(16),dp(20),dp(16),dp(12));
+        // Insets reales (barra de estado/navegación/corte de pantalla): nada queda tapado
+        root.setOnApplyWindowInsetsListener((v,in)->{
+            v.setPadding(dp(16)+in.getSystemWindowInsetLeft(),dp(16)+in.getSystemWindowInsetTop(),
+                dp(16)+in.getSystemWindowInsetRight(),dp(12)+in.getSystemWindowInsetBottom());
+            return in; });
         TextView title=new TextView(this); title.setText("🍊 Orange NES+SNES");
         title.setTextColor(Color.WHITE); title.setTextSize(28); title.setTypeface(Typeface.DEFAULT_BOLD);
         root.addView(title);
@@ -56,13 +63,15 @@ public class MainActivity extends Activity {
             chips.addView(btn(f,v->{filter=f; refresh();}));
         root.addView(chips);
         search=new EditText(this); search.setHint("Buscar juego…"); search.setTextColor(Color.WHITE);
+        search.setMinHeight(dp(52)); search.setContentDescription("Buscar juego");
         search.setHintTextColor(Color.GRAY); search.setSingleLine(true);
         search.addTextChangedListener(new TextWatcher(){
             public void beforeTextChanged(CharSequence s,int a,int b,int c){}
             public void onTextChanged(CharSequence s,int a,int b,int c){ refresh(); }
             public void afterTextChanged(Editable s){} });
         root.addView(search);
-        status=new TextView(this); status.setTextColor(Color.LTGRAY); root.addView(status);
+        status=new TextView(this); status.setTextColor(Color.LTGRAY);
+        status.setTextSize(14); status.setPadding(dp(4),dp(6),dp(4),dp(6)); root.addView(status);
         list=new ListView(this); list.setDividerHeight(10);
         list.setOnItemClickListener((p,v,i,id)->play(shown.get(i)));
         list.setOnItemLongClickListener((p,v,i,id)->{ gameMenu(shown.get(i)); return true; });
@@ -72,9 +81,12 @@ public class MainActivity extends Activity {
         if(playPath!=null){ File pf=new File(playPath); if(pf.isFile())play(pf); }
     }
     Button btn(String t,View.OnClickListener l){
-        Button b=new Button(this); b.setText(t); b.setAllCaps(false); b.setMinHeight(120);
+        Button b=new Button(this); b.setText(t); b.setAllCaps(false);
+        b.setMinHeight(dp(52)); b.setMinimumWidth(dp(48));
+        b.setContentDescription(t); b.setTextSize(15);
         b.setOnClickListener(l);
-        LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,-2,1); lp.setMargins(4,10,4,10);
+        LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,-2,1);
+        lp.setMargins(dp(3),dp(5),dp(3),dp(5));
         b.setLayoutParams(lp); return b;
     }
     void pick(int req,boolean multiple){
@@ -94,7 +106,10 @@ public class MainActivity extends Activity {
             if(!q.isEmpty()&&!f.getName().toLowerCase(Locale.ROOT).contains(q)) continue;
             shown.add(f);
         }
-        status.setText(shown.size()+" juegos · "+filter+" · toca para jugar, mantén para opciones");
+        status.setText(games.isEmpty()
+            ? "Sin juegos todavía · toca ＋ ROMs para importar tus copias (NES/SNES, también en ZIP)"
+            : shown.isEmpty() ? "Ningún juego coincide con «"+filter+"» / la búsqueda"
+            : shown.size()+" juego"+(shown.size()==1?"":"s")+" · "+filter+" · toca para jugar, mantén para opciones");
         list.setAdapter(new BaseAdapter(){
             public int getCount(){return shown.size();}
             public Object getItem(int i){return shown.get(i);}
@@ -102,16 +117,20 @@ public class MainActivity extends Activity {
             public View getView(int i,View v,ViewGroup p){
                 File f=shown.get(i);
                 LinearLayout row=new LinearLayout(MainActivity.this);
-                row.setOrientation(LinearLayout.HORIZONTAL); row.setPadding(12,12,12,12);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setPadding(dp(10),dp(10),dp(10),dp(10)); row.setMinimumHeight(dp(64));
+                row.setContentDescription(base(f)+", "+system(f));
                 row.setBackgroundColor(Color.rgb(42,34,48));
                 ImageView img=new ImageView(MainActivity.this);
                 img.setImageBitmap(cover(f)); img.setScaleType(ImageView.ScaleType.CENTER_CROP);
-                row.addView(img,new LinearLayout.LayoutParams(150,190));
+                img.setContentDescription("Carátula de "+base(f));
+                row.addView(img,new LinearLayout.LayoutParams(dp(56),dp(72)));
                 LinearLayout col=new LinearLayout(MainActivity.this);
-                col.setOrientation(LinearLayout.VERTICAL); col.setPadding(24,6,6,6);
+                col.setOrientation(LinearLayout.VERTICAL); col.setPadding(dp(12),dp(2),dp(2),dp(2));
                 TextView name=new TextView(MainActivity.this);
                 name.setText((prefs.getBoolean("fav_"+f.getName(),false)?"★ ":"")+base(f));
-                name.setTextColor(Color.WHITE); name.setTextSize(19); name.setMaxLines(2);
+                name.setTextColor(Color.WHITE); name.setTextSize(18); name.setMaxLines(2);
+                name.setEllipsize(TextUtils.TruncateAt.END);
                 col.addView(name);
                 long mins=prefs.getLong("time_"+f.getName(),0)/60000;
                 int states=0; File sd=new File(getFilesDir(),"states/"+base(f));
@@ -120,6 +139,7 @@ public class MainActivity extends Activity {
                 meta.setText(system(f)+" · "+(f.length()/1024)+" KB · estados "+states+"/10 · jugado "+mins+" min");
                 meta.setTextColor(Color.rgb(255,183,120)); meta.setTextSize(14); col.addView(meta);
                 Button play=new Button(MainActivity.this); play.setText("▶ Jugar"); play.setAllCaps(false);
+                play.setMinHeight(dp(48)); play.setContentDescription("Jugar "+base(f));
                 play.setOnClickListener(x->play(f)); col.addView(play);
                 row.addView(col,new LinearLayout.LayoutParams(0,-2,1));
                 return row;
@@ -172,7 +192,7 @@ public class MainActivity extends Activity {
     }
     void settings(){
         new AlertDialog.Builder(this).setTitle("⚙ Ajustes")
-            .setMessage("Orange NES+SNES v1.3\nCréditos: zakponeck\nvargvikernes05@gmail.com\n\n"+
+            .setMessage("Orange NES+SNES v1.3.1\nCréditos: zakponeck\nvargvikernes05@gmail.com\n\n"+
             "NES: FCEUmm (libretro), GPL-2.0.\nSNES: bsnes-mercury (libretro), GPL-3.0.\n"+
             "Puente libretro propio. Licencias completas dentro del APK (assets).\n\n"+
             "APK universal: arm64-v8a, armeabi-v7a, x86_64 y x86. Android 7+.\n"+
