@@ -12,20 +12,25 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+      - name: Instalar Android SDK 35 y NDK
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0" "ndk;28.2.13676358"
+          mkdir -p "$HOME/Android/Sdk"
+          ln -sfn "$ANDROID_HOME/platforms" "$HOME/Android/Sdk/platforms"
+          ln -sfn "$ANDROID_HOME/build-tools" "$HOME/Android/Sdk/build-tools"
+          ln -sfn "$ANDROID_HOME/ndk" "$HOME/Android/Sdk/ndk"
       - name: Restaurar llave de firma
         env:
           ORANGE_NES_SNES_KEYSTORE_BASE64: ${{ secrets.ORANGE_NES_SNES_KEYSTORE_BASE64 }}
         run: echo "$ORANGE_NES_SNES_KEYSTORE_BASE64" | base64 -d > /tmp/orange-nes-snes.p12
-      - name: Compilar APK firmado
+      - name: Compilar APK firmado con build.sh
         env:
-          ORANGE_NES_SNES_KEYSTORE_PASSWORD: ${{ secrets.ORANGE_NES_SNES_KEYSTORE_PASSWORD }}
-        run: |
-          ./gradlew assembleRelease --stacktrace \
-            -PORANGE_STORE_FILE=/tmp/orange-nes-snes.p12 \
-            -PORANGE_STORE_PASSWORD="$ORANGE_NES_SNES_KEYSTORE_PASSWORD" \
-            -PORANGE_KEY_ALIAS=orange-nes-snes \
-            -PORANGE_KEY_PASSWORD="$ORANGE_NES_SNES_KEYSTORE_PASSWORD"
+          ORANGE_KEYSTORE: /tmp/orange-nes-snes.p12
+          ORANGE_KEYSTORE_PASSWORD: ${{ secrets.ORANGE_NES_SNES_KEYSTORE_PASSWORD }}
+        run: bash build.sh
       - uses: actions/upload-artifact@v4
         with:
           name: orange-nes-snes-apk
-          path: app/build/outputs/apk/release/*.apk
+          path: orange.apk
+          if-no-files-found: error
