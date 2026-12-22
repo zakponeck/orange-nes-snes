@@ -9,6 +9,7 @@ public class Native {
     public static native int sampleRate();
     public static native int drainAudio(short[] out);
     public static native void setButton(int id, boolean pressed);
+    public static native void setButtonPort(int port, int id, boolean pressed);
     public static native void reset();
     public static native byte[] serialize();
     public static native boolean unserialize(byte[] data);

@@ -1,0 +1,195 @@
+package com.zakponeck.orangenessnes;
+
+import android.app.*;
+import android.content.*;
+import android.content.pm.ShortcutInfo;
+import android.content.pm.ShortcutManager;
+import android.graphics.*;
+import android.graphics.drawable.Icon;
+import android.net.Uri;
+import android.os.Build;
+import android.widget.*;
+import java.io.*;
+import java.net.*;
+import java.nio.charset.StandardCharsets;
+import java.util.*;
+
+/** Extras v1.3: estadísticas, logros, notas/guías, carátula online opcional,
+ *  parches, acceso directo y RetroAchievements (perfil). Código propio. */
+final class Extras {
+    private Extras(){}
+    static final String[][] ACH={
+        {"first","🎮 Primera partida","Juega cualquier juego"},
+        {"ten","⏱ 10 minutos","Juega 10 minutos en total"},
+        {"hour","🏆 1 hora","Juega 1 hora en total"},
+        {"state","💾 Primer estado","Guarda un estado"},
+        {"shot","📷 Fotógrafo","Haz una captura o MP4"},
+        {"cheat","🧩 Tramposo","Activa un cheat"},
+        {"multi","👥 Multijugador","Juega por WiFi con otra persona"},
+        {"patch","🩹 Parcheado","Crea una ROM parcheada IPS/UPS/BPS"},
+        {"fav","★ Favorito","Marca un favorito"},
+        {"streak3","🔥 Racha 3 días","Juega 3 días distintos"},
+    };
+    static void unlock(Activity a,String id){
+        SharedPreferences p=a.getSharedPreferences("orange",Context.MODE_PRIVATE);
+        if(p.getBoolean("ach_"+id,false))return;
+        p.edit().putBoolean("ach_"+id,true).apply();
+        for(String[] x:ACH) if(x[0].equals(id))
+            Toast.makeText(a,"Logro: "+x[1],Toast.LENGTH_LONG).show();
+    }
+    static void notePlayDay(Activity a){
+        SharedPreferences p=a.getSharedPreferences("orange",Context.MODE_PRIVATE);
+        String day=new java.text.SimpleDateFormat("yyyy-MM-dd",Locale.ROOT).format(new Date());
+        Set<String> days=new HashSet<>(p.getStringSet("play_days",new HashSet<>()));
+        days.add(day); p.edit().putStringSet("play_days",days).apply();
+        if(days.size()>=3)unlock(a,"streak3");
+    }
+    static String statsText(Activity a,List<File> games){
+        SharedPreferences p=a.getSharedPreferences("orange",Context.MODE_PRIVATE);
+        long total=0; int sessions=0; List<String[]> top=new ArrayList<>();
+        for(File f:games){
+            long t=p.getLong("time_"+f.getName(),0); total+=t;
+            sessions+=p.getInt("sessions_"+f.getName(),0);
+            if(t>0)top.add(new String[]{MainActivity.base(f),String.valueOf(t/60000)});
+        }
+        Collections.sort(top,(x,y)->Long.compare(Long.parseLong(y[1]),Long.parseLong(x[1])));
+        StringBuilder s=new StringBuilder();
+        s.append("Juegos: ").append(games.size())
+         .append("\nSesiones: ").append(sessions)
+         .append("\nTiempo total: ").append(total/60000).append(" min")
+         .append("\nDías jugados: ").append(p.getStringSet("play_days",new HashSet<>()).size())
+         .append("\n\nTop 5:\n");
+        for(int i=0;i<Math.min(5,top.size());i++)
+            s.append(i+1).append(". ").append(top.get(i)[0]).append(" — ").append(top.get(i)[1]).append(" min\n");
+        if(top.isEmpty())s.append("Aún sin partidas registradas.\n");
+        return s.toString();
+    }
+    static void showStats(Activity a,List<File> games){
+        new AlertDialog.Builder(a).setTitle("📊 Estadísticas")
+            .setMessage(statsText(a,games)).setPositiveButton("OK",null).show();
+    }
+    static void showAchievements(Activity a){
+        SharedPreferences p=a.getSharedPreferences("orange",Context.MODE_PRIVATE);
+        StringBuilder s=new StringBuilder(); int got=0;
+        for(String[] x:ACH){ boolean g=p.getBoolean("ach_"+x[0],false); if(g)got++;
+            s.append(g?"✅ ":"⬜ ").append(x[1]).append(" — ").append(x[2]).append("\n"); }
+        s.insert(0,"Logros locales: "+got+"/"+ACH.length+"\n\n");
+        String ra=p.getString("ra_summary","");
+        if(!ra.isEmpty())s.append("\nRetroAchievements: ").append(ra);
+        new AlertDialog.Builder(a).setTitle("🏅 Logros").setMessage(s.toString())
+            .setPositiveButton("OK",null)
+            .setNeutralButton("RetroAchievements…",(d,w)->raConfig(a)).show();
+    }
+    static void raConfig(Activity a){
+        SharedPreferences p=a.getSharedPreferences("orange",Context.MODE_PRIVATE);
+        LinearLayout col=new LinearLayout(a); col.setOrientation(LinearLayout.VERTICAL);
+        EditText user=new EditText(a); user.setHint("Usuario RetroAchievements");
+        user.setText(p.getString("ra_user","")); col.addView(user);
+        EditText key=new EditText(a); key.setHint("API key (solo en tu teléfono)");
+        key.setInputType(129); col.addView(key);
+        new AlertDialog.Builder(a).setTitle("RetroAchievements (perfil)").setView(col)
+            .setMessage("Consulta puntos y logros recientes. El desbloqueo dentro del juego no está en estos núcleos libretro.")
+            .setPositiveButton("Consultar",(d,w)->{
+                String u=user.getText().toString().trim(), k=key.getText().toString().trim();
+                p.edit().putString("ra_user",u).putString("ra_key",k).apply();
+                new Thread(()->{
+                    try{
+                        String url="https://retroachievements.org/API/API_GetUserSummary.php?z="+
+                            URLEncoder.encode(u,"UTF-8")+"&y="+URLEncoder.encode(k,"UTF-8")+
+                            "&u="+URLEncoder.encode(u,"UTF-8")+"&g=5&a=5";
+                        HttpURLConnection c=(HttpURLConnection)new URL(url).openConnection();
+                        c.setConnectTimeout(10000); c.setReadTimeout(10000);
+                        String body=new String(readAll(c.getInputStream()),StandardCharsets.UTF_8);
+                        String pts=field(body,"TotalPoints"), soft=field(body,"TotalSoftcorePoints");
+                        String sum=u+": "+pts+" puntos hardcore, "+soft+" softcore";
+                        p.edit().putString("ra_summary",sum).apply();
+                        a.runOnUiThread(()->{Toast.makeText(a,sum,Toast.LENGTH_LONG).show();showAchievements(a);});
+                    }catch(Exception e){ a.runOnUiThread(()->
+                        Toast.makeText(a,"RetroAchievements falló: "+e.getMessage(),Toast.LENGTH_LONG).show()); }
+                }).start();
+            }).setNegativeButton("Cancelar",null).show();
+    }
+    static String field(String json,String name){
+        int i=json.indexOf("\""+name+"\""); if(i<0)return "?";
+        int c=json.indexOf(':',i); if(c<0)return "?";
+        int j=c+1; while(j<json.length()&&" \"".indexOf(json.charAt(j))>=0)j++;
+        int k=j; while(k<json.length()&&Character.isDigit(json.charAt(k)))k++;
+        return k>j?json.substring(j,k):"?";
+    }
+    static byte[] readAll(InputStream in) throws IOException {
+        ByteArrayOutputStream b=new ByteArrayOutputStream(); byte[] buf=new byte[8192]; int n;
+        while((n=in.read(buf))>0)b.write(buf,0,n); return b.toByteArray();
+    }
+    static File notesFile(Activity a,File rom){
+        File d=new File(a.getFilesDir(),"notes"); d.mkdirs();
+        return new File(d,MainActivity.base(rom)+".txt");
+    }
+    static void notes(Activity a,File rom){
+        File f=notesFile(a,rom); String cur="";
+        try{ if(f.isFile())cur=new String(readAll(new FileInputStream(f)),StandardCharsets.UTF_8); }
+        catch(Exception ignored){}
+        EditText e=new EditText(a); e.setHint("Notas y guía offline. Checklist: [ ] pendiente, [x] hecho");
+        e.setText(cur); e.setMinLines(8); e.setGravity(android.view.Gravity.TOP);
+        new AlertDialog.Builder(a).setTitle("📝 "+MainActivity.base(rom)).setView(e)
+            .setPositiveButton("Guardar",(d,w)->{
+                try(OutputStream o=new FileOutputStream(f)){
+                    o.write(e.getText().toString().getBytes(StandardCharsets.UTF_8));
+                    Toast.makeText(a,"Notas guardadas ✓",Toast.LENGTH_SHORT).show();
+                }catch(Exception ex){Toast.makeText(a,"Error: "+ex.getMessage(),Toast.LENGTH_LONG).show();}
+            }).setNegativeButton("Cancelar",null).show();
+    }
+    /** Carátula online SOLO si Brandon la pide (offline por defecto). */
+    static void onlineCover(Activity a,File rom,Runnable done){
+        new AlertDialog.Builder(a).setTitle("🖼 Carátula online")
+            .setMessage("Se buscará en thumbnails.libretro.com con el nombre exacto del juego. "+
+                "Solo esta vez; la app no descarga nada automáticamente.")
+            .setPositiveButton("Buscar",(d,w)->new Thread(()->{
+                try{
+                    String sys=MainActivity.isSnes(rom)?
+                        "Nintendo - Super Nintendo Entertainment System":
+                        "Nintendo - Nintendo Entertainment System";
+                    String name=MainActivity.base(rom).replaceAll("[&*/:`<>?\\\\|]","_");
+                    String url="https://thumbnails.libretro.com/"+
+                        URLEncoder.encode(sys,"UTF-8").replace("+","%20")+
+                        "/Named_Boxarts/"+URLEncoder.encode(name,"UTF-8").replace("+","%20")+".png";
+                    HttpURLConnection c=(HttpURLConnection)new URL(url).openConnection();
+                    c.setConnectTimeout(10000); c.setReadTimeout(15000);
+                    if(c.getResponseCode()!=200)throw new IOException("no encontrada ("+c.getResponseCode()+")");
+                    Bitmap bmp=BitmapFactory.decodeStream(c.getInputStream());
+                    if(bmp==null)throw new IOException("imagen inválida");
+                    File dir=new File(a.getFilesDir(),"covers"); dir.mkdirs();
+                    try(OutputStream o=new FileOutputStream(new File(dir,MainActivity.base(rom)+".png"))){
+                        bmp.compress(Bitmap.CompressFormat.PNG,100,o);
+                    }
+                    a.runOnUiThread(()->{Toast.makeText(a,"Carátula descargada ✓",Toast.LENGTH_SHORT).show();done.run();});
+                }catch(Exception e){ a.runOnUiThread(()->
+                    Toast.makeText(a,"Carátula: "+e.getMessage()+" (revisa el nombre exacto)",Toast.LENGTH_LONG).show()); }
+            }).start()).setNegativeButton("Cancelar",null).show();
+    }
+    static void shortcut(Activity a,File rom,Bitmap cover){
+        try{
+            Intent i=new Intent(a,MainActivity.class);
+            i.setAction(Intent.ACTION_VIEW);
+            i.putExtra("play",rom.getAbsolutePath());
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_CLEAR_TOP);
+            if(Build.VERSION.SDK_INT>=26){
+                ShortcutManager sm=a.getSystemService(ShortcutManager.class);
+                if(sm!=null&&sm.isRequestPinShortcutSupported()){
+                    ShortcutInfo info=new ShortcutInfo.Builder(a,"game_"+rom.getName())
+                        .setShortLabel(MainActivity.base(rom))
+                        .setLongLabel("Jugar "+MainActivity.base(rom))
+                        .setIcon(Icon.createWithBitmap(cover)).setIntent(i).build();
+                    sm.requestPinShortcut(info,null);
+                    Toast.makeText(a,"Acceso directo solicitado",Toast.LENGTH_SHORT).show();
+                    return;
+                }
+            }
+            Intent install=new Intent("com.android.launcher.action.INSTALL_SHORTCUT");
+            install.putExtra(Intent.EXTRA_SHORTCUT_NAME,MainActivity.base(rom));
+            install.putExtra(Intent.EXTRA_SHORTCUT_INTENT,i);
+            install.putExtra(Intent.EXTRA_SHORTCUT_ICON,cover);
+            a.sendBroadcast(install);
+            Toast.makeText(a,"Acceso directo creado",Toast.LENGTH_SHORT).show();
+        }catch(Exception e){ Toast.makeText(a,"Acceso directo falló: "+e.getMessage(),Toast.LENGTH_LONG).show(); }
+    }
+}

@@ -18,7 +18,7 @@ import java.util.*;
 import java.util.zip.*;
 
 public class MainActivity extends Activity {
-    static final int REQ_IMPORT=1, REQ_SCAN=2, REQ_COVER=3, REQ_EXPORT=4, REQ_IMPORT_ZIP=5;
+    static final int REQ_IMPORT=1, REQ_SCAN=2, REQ_COVER=3, REQ_EXPORT=4, REQ_IMPORT_ZIP=5, REQ_PATCH=6;
     static final String[] EXT={".nes",".fds",".unf",".unif",".sfc",".smc",".fig",".swc",".bs"};
     List<File> games=new ArrayList<>(), shown=new ArrayList<>();
     String filter="Todos"; File coverTarget;
@@ -47,6 +47,10 @@ public class MainActivity extends Activity {
         row.addView(btn("☁ Sync",v->syncDialog()));
         row.addView(btn("⚙ Ajustes",v->settings()));
         root.addView(row);
+        LinearLayout row2=new LinearLayout(this); row2.setOrientation(LinearLayout.HORIZONTAL);
+        row2.addView(btn("📊 Estadísticas",v->Extras.showStats(this,games)));
+        row2.addView(btn("🏅 Logros",v->Extras.showAchievements(this)));
+        root.addView(row2);
         LinearLayout chips=new LinearLayout(this); chips.setOrientation(LinearLayout.HORIZONTAL);
         for(String f:new String[]{"Todos","NES","SNES","★ Favoritos"})
             chips.addView(btn(f,v->{filter=f; refresh();}));
@@ -64,6 +68,8 @@ public class MainActivity extends Activity {
         list.setOnItemLongClickListener((p,v,i,id)->{ gameMenu(shown.get(i)); return true; });
         root.addView(list,new LinearLayout.LayoutParams(-1,0,1));
         setContentView(root); refresh();
+        String playPath=getIntent()==null?null:getIntent().getStringExtra("play");
+        if(playPath!=null){ File pf=new File(playPath); if(pf.isFile())play(pf); }
     }
     Button btn(String t,View.OnClickListener l){
         Button b=new Button(this); b.setText(t); b.setAllCaps(false); b.setMinHeight(120);
@@ -148,18 +154,25 @@ public class MainActivity extends Activity {
         boolean fav=prefs.getBoolean("fav_"+f.getName(),false);
         new AlertDialog.Builder(this).setTitle(base(f))
             .setItems(new String[]{"▶ Jugar",fav?"Quitar favorito":"★ Favorito","🖼 Poner carátula",
+                "🌐 Carátula online (solo si la pides)","🩹 Aplicar parche IPS/UPS/BPS",
+                "📝 Notas y guía offline","📌 Acceso directo en inicio",
                 "Exportar .sav","Borrar juego (conserva estados)","Créditos y licencias"},(d,w)->{
                 if(w==0)play(f);
-                else if(w==1){prefs.edit().putBoolean("fav_"+f.getName(),!fav).apply();refresh();}
+                else if(w==1){prefs.edit().putBoolean("fav_"+f.getName(),!fav).apply();
+                    if(!fav)Extras.unlock(this,"fav");refresh();}
                 else if(w==2){coverTarget=f;pick(REQ_COVER,false);}
-                else if(w==3)exportSav(f);
-                else if(w==4)confirmDelete(f);
+                else if(w==3)Extras.onlineCover(this,f,this::refresh);
+                else if(w==4){coverTarget=f;pick(REQ_PATCH,false);}
+                else if(w==5)Extras.notes(this,f);
+                else if(w==6)Extras.shortcut(this,f,cover(f));
+                else if(w==7)exportSav(f);
+                else if(w==8)confirmDelete(f);
                 else credits();
             }).show();
     }
     void settings(){
         new AlertDialog.Builder(this).setTitle("⚙ Ajustes")
-            .setMessage("Orange NES+SNES v1.2\nCréditos: zakponeck\nvargvikernes05@gmail.com\n\n"+
+            .setMessage("Orange NES+SNES v1.3\nCréditos: zakponeck\nvargvikernes05@gmail.com\n\n"+
             "NES: FCEUmm (libretro), GPL-2.0.\nSNES: bsnes-mercury (libretro), GPL-3.0.\n"+
             "Puente libretro propio. Licencias completas dentro del APK (assets).\n\n"+
             "APK universal: arm64-v8a, armeabi-v7a, x86_64 y x86. Android 7+.\n"+
@@ -191,7 +204,7 @@ public class MainActivity extends Activity {
         new AlertDialog.Builder(this).setTitle("Sync y respaldo")
             .setItems(new String[]{"Exportar respaldo ZIP (saves+estados+carátulas)",
                 "Importar respaldo ZIP","WebDAV: subir respaldo","WebDAV: bajar respaldo",
-                "Configurar WebDAV"},(d,w)->{
+                "Configurar WebDAV","Sync: guardar versión local","Sync: restaurar versión local"},(d,w)->{
                 if(w==0){ Intent i=new Intent(Intent.ACTION_CREATE_DOCUMENT);
                     i.addCategory(Intent.CATEGORY_OPENABLE); i.setType("application/zip");
                     i.putExtra(Intent.EXTRA_TITLE,"orange-nes-snes-backup.zip");
@@ -199,8 +212,33 @@ public class MainActivity extends Activity {
                 else if(w==1)pick(REQ_IMPORT_ZIP,false);
                 else if(w==2)webdav(true);
                 else if(w==3)webdav(false);
-                else webdavConfig();
+                else if(w==4)webdavConfig();
+                else if(w==5)localVersion(true);
+                else localVersion(false);
             }).show();
+    }
+    void localVersion(boolean save){
+        File dir=new File(getFilesDir(),"backups"); dir.mkdirs();
+        if(save){
+            File f=new File(dir,"backup-"+System.currentTimeMillis()+".zip");
+            try(OutputStream o=new FileOutputStream(f)){writeBackup(o);
+                // conservar últimas 5 versiones
+                File[] fs=dir.listFiles(); Arrays.sort(fs,(a,b)->Long.compare(b.lastModified(),a.lastModified()));
+                for(int i=5;i<fs.length;i++)fs[i].delete();
+                toast("Versión local guardada ✓ (últimas 5)");
+            }catch(Exception e){toast("Sync falló: "+e.getMessage());}
+        } else {
+            File[] fs=dir.listFiles();
+            if(fs==null||fs.length==0){toast("Sin versiones locales");return;}
+            Arrays.sort(fs,(a,b)->Long.compare(b.lastModified(),a.lastModified()));
+            String[] names=new String[fs.length];
+            for(int i=0;i<fs.length;i++)names[i]=new Date(fs[i].lastModified())+" · "+(fs[i].length()/1024)+" KB";
+            new AlertDialog.Builder(this).setTitle("Restaurar versión local")
+                .setItems(names,(d,w)->{
+                    try(InputStream in=new FileInputStream(fs[w])){readBackup(in);toast("Restaurado ✓");refresh();}
+                    catch(Exception e){toast("Error: "+e.getMessage());}
+                }).show();
+        }
     }
     void webdavConfig(){
         LinearLayout col=new LinearLayout(this); col.setOrientation(LinearLayout.VERTICAL);
@@ -244,7 +282,7 @@ public class MainActivity extends Activity {
     }
     void writeBackup(OutputStream out) throws IOException {
         try(ZipOutputStream z=new ZipOutputStream(out)){
-            for(String dir:new String[]{"saves","states","covers"})
+            for(String dir:new String[]{"saves","states","covers","notes"})
                 zipDir(z,new File(getFilesDir(),dir),dir);
         }
     }
@@ -262,7 +300,7 @@ public class MainActivity extends Activity {
             while((e=z.getNextEntry())!=null){
                 String name=new File(e.getName()).getName();
                 String dir=e.getName().startsWith("states/")?"states":
-                           e.getName().startsWith("covers/")?"covers":"saves";
+                           e.getName().startsWith("covers/")?"covers":e.getName().startsWith("notes/")?"notes":"saves";
                 // estados viven en subcarpeta por juego: conservar solo un nivel seguro
                 String[] parts=e.getName().split("/");
                 File out;
@@ -304,6 +342,7 @@ public class MainActivity extends Activity {
             int n=0;
             for(Uri u:uris){
                 if(req==REQ_COVER){ importCover(u); n++; }
+                else if(req==REQ_PATCH){ applyPatchFile(u); n++; }
                 else if(req==REQ_IMPORT_ZIP){
                     try(InputStream in=getContentResolver().openInputStream(u)){readBackup(in);} n++;
                 } else n+=importUri(u);
@@ -353,6 +392,20 @@ public class MainActivity extends Activity {
         try(OutputStream o=new FileOutputStream(new File(dir,safe(b)+".png"))){
             bmp.compress(Bitmap.CompressFormat.PNG,100,o);
         }
+    }
+    void applyPatchFile(Uri u) throws Exception {
+        if(coverTarget==null)return;
+        String name=displayName(u);
+        byte[] rom=Extras.readAll(new FileInputStream(coverTarget));
+        byte[] patch;
+        try(InputStream in=getContentResolver().openInputStream(u)){patch=Extras.readAll(in);}
+        byte[] out=PatchLogic.applyPatch(rom,patch,name);
+        String ext=coverTarget.getName().substring(coverTarget.getName().lastIndexOf('.'));
+        File dir=new File(romsDir(),isSnes(coverTarget)?"snes":"nes"); dir.mkdirs();
+        File dest=new File(dir,safe(base(coverTarget)+" (parcheado)"+ext));
+        try(OutputStream o=new FileOutputStream(dest)){o.write(out);}
+        coverTarget=null; Extras.unlock(this,"patch");
+        toast("ROM parcheada creada: "+dest.getName()+" (original intacta)");
     }
     void importCover(Uri u) throws IOException {
         if(coverTarget==null)return;

@@ -10,6 +10,8 @@ import android.widget.*;
 import java.io.*;
 import java.nio.*;
 import java.util.*;
+import java.net.*;
+import java.nio.charset.StandardCharsets;
 
 public class EmulatorActivity extends Activity {
     File rom; boolean snes, running, editMode, muted, smooth=true;
@@ -18,6 +20,15 @@ public class EmulatorActivity extends Activity {
     final Map<String,PadView> pad=new LinkedHashMap<>();
     final Deque<byte[]> rewind=new ArrayDeque<>();
     int frameCount; AudioTrack audio; Thread gameThread;
+    int volume=100, skin=0, shader=0; // por juego: volumen 0-100, skin, shader
+    static final String[] SKINS={"Clásica","Naranja","Neón","Retro","Monocromo"};
+    static final String[] SHADERS={"Sin shader","CRT","LCD","Scanlines","Saturado","Viñeta"};
+    // multijugador WiFi: 0=local, 1=anfitrión (P1), 2=invitado (P2)
+    volatile int mpMode=0; volatile InetAddress mpPeer; DatagramSocket mpSock;
+    final boolean[] localBtn=new boolean[16]; volatile int remoteMask=0;
+    final Map<Integer,byte[]> stateChunks=new TreeMap<>(); volatile int stateTotal=0;
+    // MP4
+    volatile boolean recording=false; final List<Bitmap> recFrames=new ArrayList<>();
     static final Object LOCK=new Object();
 
     // kind: 0=círculo, 1=pastilla, 2=d-pad (una sola cruz), 3=círculo pequeño
@@ -53,6 +64,13 @@ public class EmulatorActivity extends Activity {
         setContentView(root);
         buildPad();
         if(!loadCore()){ toast("No se pudo cargar el núcleo"); finish(); return; }
+        volume=prefs.getInt("vol_"+rom.getName(),100);
+        skin=prefs.getInt("skin_"+rom.getName(),0);
+        shader=prefs.getInt("shader_"+rom.getName(),0);
+        applySkinBg();
+        prefs.edit().putInt("sessions_"+rom.getName(),
+            prefs.getInt("sessions_"+rom.getName(),0)+1).apply();
+        Extras.unlock(this,"first"); Extras.notePlayDay(this);
         startedAt=System.currentTimeMillis(); running=true;
         startAudio(); startGame();
     }
@@ -127,6 +145,13 @@ public class EmulatorActivity extends Activity {
             text.setTypeface(Typeface.create(Typeface.DEFAULT,Typeface.BOLD));
             text.setTextAlign(Paint.Align.CENTER); shadow.setColor(Color.argb(90,0,0,0));
         }
+        int skinColor(int c){
+            if(skin==1)return ORANGE;
+            if(skin==2)return c==RED?0xFFFF2E88:c==YELLOW?0xFF00E5FF:c==BLUE?0xFF7C4DFF:c==GREEN?0xFF00FF9D:0xFF00E5FF;
+            if(skin==3)return c==GREY?0xFFC9A86A:0xFFB5522A;
+            if(skin==4)return 0xFFDDDDDD;
+            return c;
+        }
         int withAlpha(int color,int a){ return Color.argb(a,Color.red(color),Color.green(color),Color.blue(color)); }
         @Override protected void onDraw(Canvas cv){
             float w=getWidth(),h=getHeight(),cx=w/2f,cy=h/2f;
@@ -137,8 +162,8 @@ public class EmulatorActivity extends Activity {
             if(def.kind==1) cv.drawRoundRect(inset,dp(5),w-inset,h-dp(1),h/2f,h/2f,shadow);
             else cv.drawCircle(cx,cy+dp(2.5f),r,shadow);
             // cuerpo translúcido: oscuro en reposo, color del botón al pulsar
-            fill.setColor(pressed?withAlpha(def.color,215):Color.argb(96,24,26,34));
-            stroke.setColor(withAlpha(def.color,pressed?255:190));
+            fill.setColor(pressed?withAlpha(skinColor(def.color),215):Color.argb(96,24,26,34));
+            stroke.setColor(withAlpha(skinColor(def.color),pressed?255:190));
             stroke.setStrokeWidth(dp(2));
             if(def.kind==1){
                 RectF rect=new RectF(inset,inset,w-inset,h-inset);
@@ -178,12 +203,12 @@ public class EmulatorActivity extends Activity {
             cv.save(); cv.translate(0,dp(2.5f)); cv.drawPath(cross,shadow); cv.restore();
             fill.setColor(Color.argb(104,24,26,34)); cv.drawPath(cross,fill);
             // brazo pulsado en naranja
-            fill.setColor(withAlpha(ORANGE,200));
+            fill.setColor(withAlpha(skinColor(ORANGE),200));
             if(dirs[0])cv.drawRoundRect(cx-half,t,cx+half,cy,rad,rad,fill);
             if(dirs[1])cv.drawRoundRect(cx-half,cy,cx+half,b,rad,rad,fill);
             if(dirs[2])cv.drawRoundRect(l,cy-half,cx,cy+half,rad,rad,fill);
             if(dirs[3])cv.drawRoundRect(cx,cy-half,r,cy+half,rad,rad,fill);
-            stroke.setColor(withAlpha(ORANGE,200)); stroke.setStrokeWidth(dp(2));
+            stroke.setColor(withAlpha(skinColor(ORANGE),200)); stroke.setStrokeWidth(dp(2));
             cv.drawPath(cross,stroke);
             fill.setColor(Color.argb(70,255,255,255));
             cv.drawCircle(cx,cy,arm*.20f,fill);
@@ -204,7 +229,7 @@ public class EmulatorActivity extends Activity {
         void setDirs(boolean up,boolean down,boolean left,boolean right){
             int[] ids={Native.UP,Native.DOWN,Native.LEFT,Native.RIGHT};
             boolean[] now={up,down,left,right};
-            for(int i=0;i<4;i++) if(dirs[i]!=now[i]){dirs[i]=now[i];Native.setButton(ids[i],now[i]);}
+            for(int i=0;i<4;i++) if(dirs[i]!=now[i]){dirs[i]=now[i];setBtn(ids[i],now[i]);}
             invalidate();
         }
         @Override public boolean onTouchEvent(MotionEvent ev){
@@ -228,16 +253,30 @@ public class EmulatorActivity extends Activity {
                 else if(act==MotionEvent.ACTION_UP||act==MotionEvent.ACTION_CANCEL){pressed=false;invalidate();}
                 return true; }
             if(act==MotionEvent.ACTION_DOWN){pressed=true;invalidate();
-                Native.setButton(def.id,true);vibrate();}
+                setBtn(def.id,true);vibrate();}
             else if(act==MotionEvent.ACTION_MOVE){
                 boolean inside=ev.getX()>=-dp(18)&&ev.getX()<=getWidth()+dp(18)
                     &&ev.getY()>=-dp(18)&&ev.getY()<=getHeight()+dp(18);
-                if(pressed!=inside){pressed=inside;invalidate();Native.setButton(def.id,inside);}
+                if(pressed!=inside){pressed=inside;invalidate();setBtn(def.id,inside);}
             }
             else if(act==MotionEvent.ACTION_UP||act==MotionEvent.ACTION_CANCEL){
-                pressed=false;invalidate();Native.setButton(def.id,false);}
+                pressed=false;invalidate();setBtn(def.id,false);}
             return true;
         }
+    }
+    int localPort(){ return mpMode==2?1:0; }
+    void setBtn(int id,boolean pressed){
+        if(id<0||id>=16)return; localBtn[id]=pressed;
+        Native.setButtonPort(localPort(),id,pressed);
+    }
+    int localMask(){ int m=0; for(int i=0;i<16;i++)if(localBtn[i])m|=1<<i; return m; }
+    void applyRemoteMask(int mask){
+        int port=mpMode==1?1:0;
+        for(int i=0;i<16;i++)Native.setButtonPort(port,i,((mask>>i)&1)!=0);
+    }
+    void applySkinBg(){
+        int[] bg={Color.BLACK,Color.rgb(26,14,4),Color.rgb(4,6,26),Color.rgb(24,18,10),Color.rgb(16,16,16)};
+        if(root!=null)root.setBackgroundColor(bg[Math.max(0,Math.min(skin,bg.length-1))]);
     }
     void savePad(Def d,float[] t){ prefs.edit()
         .putFloat(key()+"_x_"+d.name,t[0]).putFloat(key()+"_y_"+d.name,t[1])
@@ -280,7 +319,8 @@ public class EmulatorActivity extends Activity {
         audio.play();
         new Thread(()->{ short[] buf=new short[4096];
             while(running){ int n=Native.drainAudio(buf);
-                if(n>0&&!muted)audio.write(buf,0,n);
+                if(n>0&&!muted){ if(volume<100)for(int i=0;i<n;i++)buf[i]=(short)(buf[i]*volume/100);
+                    audio.write(buf,0,n); }
                 else try{Thread.sleep(8);}catch(Exception ignored){} }
         }).start();
     }
@@ -297,23 +337,213 @@ public class EmulatorActivity extends Activity {
             float scale=Math.min((float)getWidth()/w,(float)getHeight()/h);
             float dw=w*scale,dh=h*scale,x=(getWidth()-dw)/2,y=(getHeight()-dh)/2;
             Paint p=new Paint(); p.setFilterBitmap(smooth);
+            if(shader==4){ ColorMatrix cm=new ColorMatrix(); cm.setSaturation(1.6f);
+                p.setColorFilter(new ColorMatrixColorFilter(cm)); }
             cv.drawBitmap(bmp,null,new RectF(x,y,x+dw,y+dh),p);
+            drawShader(cv,x,y,dw,dh);
+            if(recording&&(frameCount%4==0)&&recFrames.size()<150){
+                try{recFrames.add(bmp.copy(Bitmap.Config.ARGB_8888,false));}catch(Exception ignored){}
+                if(recFrames.size()>=150)stopRecording();
+            }
+        }
+    }
+    void drawShader(Canvas cv,float x,float y,float dw,float dh){
+        if(shader==0||shader==4)return;
+        Paint sp=new Paint();
+        if(shader==1||shader==3){ // CRT / scanlines
+            sp.setColor(Color.argb(shader==1?70:100,0,0,0));
+            float step=Math.max(3,dh/120f);
+            for(float yy=y;yy<y+dh;yy+=step)cv.drawRect(x,yy,x+dw,yy+step/2,sp);
+            if(shader==1){ sp.setColor(Color.argb(28,255,0,80));
+                for(float xx=x;xx<x+dw;xx+=6)cv.drawRect(xx,y,xx+2,y+dh,sp); }
+        } else if(shader==2){ // LCD rejilla
+            sp.setColor(Color.argb(60,0,0,0));
+            float sx=Math.max(3,dw/160f), sy=Math.max(3,dh/144f);
+            for(float xx=x;xx<x+dw;xx+=sx)cv.drawRect(xx,y,xx+1,y+dh,sp);
+            for(float yy=y;yy<y+dh;yy+=sy)cv.drawRect(x,yy,x+dw,yy+1,sp);
+        } else if(shader==5){ // viñeta
+            RadialGradient g=new RadialGradient(x+dw/2,y+dh/2,Math.max(dw,dh)*.72f,
+                Color.TRANSPARENT,Color.argb(170,0,0,0),Shader.TileMode.CLAMP);
+            sp.setShader(g); cv.drawRect(x,y,x+dw,y+dh,sp);
         }
     }
     void menu(){
         String[] items={"💾 Guardar estado","📂 Cargar estado","↶ Rewind (30 s)","🎮 Editar controles",
             "🧩 Cheats","⏩ Velocidad: "+speed+"x",muted?"🔊 Activar sonido":"🔇 Silenciar",
-            smooth?"Filtro: suave":"Filtro: píxel","📷 Captura","🔄 Reiniciar","Salir"};
+            "🔊 Volumen del juego: "+volume+"%",
+            smooth?"Filtro: suave":"Filtro: píxel",
+            "🎨 Skin: "+SKINS[skin],"✨ Shader: "+SHADERS[shader],
+            "👥 Multijugador WiFi"+(mpMode==1?" (anfitrión P1)":mpMode==2?" (invitado P2)":""),
+            recording?"⏹ Detener grabación MP4":"🎬 Grabar MP4 (10 s)",
+            "📝 Notas y guía","📷 Captura","🔄 Reiniciar","Salir"};
         new AlertDialog.Builder(this).setTitle(MainActivity.base(rom)+" · "+(snes?"SNES":"NES"))
             .setItems(items,(d,w)->{
                 if(w==0)slots(true); else if(w==1)slots(false); else if(w==2)doRewind();
                 else if(w==3)editControls(); else if(w==4)cheats();
                 else if(w==5){speed=speed>=4?.5:speed*2;toast("Velocidad "+speed+"x");}
-                else if(w==6)muted=!muted; else if(w==7)smooth=!smooth;
-                else if(w==8)screenshot();
-                else if(w==9)synchronized(LOCK){Native.reset();}
+                else if(w==6)muted=!muted;
+                else if(w==7)volumeDialog();
+                else if(w==8)smooth=!smooth;
+                else if(w==9)pickSkin();
+                else if(w==10)pickShader();
+                else if(w==11)multiplayer();
+                else if(w==12){if(recording)stopRecording();else startRecording();}
+                else if(w==13)Extras.notes(this,rom);
+                else if(w==14)screenshot();
+                else if(w==15)synchronized(LOCK){Native.reset();}
                 else finish();
             }).show();
+    }
+
+    void volumeDialog(){
+        SeekBar sb=new SeekBar(this); sb.setMax(100); sb.setProgress(volume);
+        new AlertDialog.Builder(this).setTitle("🔊 Volumen de "+MainActivity.base(rom)).setView(sb)
+            .setPositiveButton("Guardar",(d,w)->{volume=sb.getProgress();muted=false;
+                prefs.edit().putInt("vol_"+rom.getName(),volume).apply();
+                toast("Volumen "+volume+"%");})
+            .setNegativeButton("Cancelar",null).show();
+    }
+    void pickSkin(){
+        new AlertDialog.Builder(this).setTitle("🎨 Skin").setItems(SKINS,(d,w)->{
+            skin=w; prefs.edit().putInt("skin_"+rom.getName(),skin).apply();
+            applySkinBg(); buildPad(); toast("Skin "+SKINS[skin]);}).show();
+    }
+    void pickShader(){
+        new AlertDialog.Builder(this).setTitle("✨ Shader").setItems(SHADERS,(d,w)->{
+            shader=w; prefs.edit().putInt("shader_"+rom.getName(),shader).apply();
+            toast("Shader "+SHADERS[shader]);}).show();
+    }
+    void startRecording(){
+        recFrames.clear(); recording=true; toast("🎬 Grabando MP4… (10 s)");
+    }
+    void stopRecording(){
+        if(!recording)return; recording=false;
+        List<Bitmap> frames=new ArrayList<>(recFrames); recFrames.clear();
+        if(frames.size()<2){toast("Grabación muy corta");return;}
+        toast("Codificando MP4…");
+        new Thread(()->{
+            File dir=new File(getExternalFilesDir(null),"capturas"); dir.mkdirs();
+            File f=new File(dir,MainActivity.base(rom)+"-"+System.currentTimeMillis()+".mp4");
+            boolean ok=Mp4Encoder.encode(frames,15,f);
+            runOnUiThread(()->{ if(ok){Extras.unlock(this,"shot");
+                toast("MP4: "+f.getAbsolutePath());} else toast("MP4 falló"); });
+        }).start();
+    }
+    // ---------- Multijugador WiFi (mismo juego en ambos teléfonos) ----------
+    String localIp(){
+        try{ Enumeration<NetworkInterface> ifs=NetworkInterface.getNetworkInterfaces();
+            while(ifs.hasMoreElements()){ NetworkInterface ni=ifs.nextElement();
+                if(!ni.isUp()||ni.isLoopback())continue;
+                Enumeration<InetAddress> addrs=ni.getInetAddresses();
+                while(addrs.hasMoreElements()){ InetAddress a=addrs.nextElement();
+                    if(a instanceof Inet4Address&&a.isSiteLocalAddress())return a.getHostAddress(); } }
+        }catch(Exception ignored){}
+        return "?";
+    }
+    void multiplayer(){
+        if(mpMode!=0){
+            new AlertDialog.Builder(this).setTitle("👥 Multijugador WiFi")
+                .setMessage(mpMode==1?"Eres anfitrión (P1). Invitado: "+(mpPeer==null?"esperando…":mpPeer.getHostAddress())
+                    :"Eres invitado (P2). Anfitrión: "+(mpPeer==null?"?":mpPeer.getHostAddress()))
+                .setPositiveButton("Seguir",null)
+                .setNegativeButton("Salir del multijugador",(d,w)->stopMp()).show();
+            return;
+        }
+        new AlertDialog.Builder(this).setTitle("👥 Multijugador WiFi")
+            .setMessage("Ambos deben abrir el MISMO juego. Mismo WiFi, sin internet ni servidor.")
+            .setItems(new String[]{"Crear sala (soy P1) — mi IP: "+localIp(),
+                "Unirme con IP del anfitrión (soy P2)"},(d,w)->{
+                if(w==0)startMp(1,null);
+                else{
+                    EditText e=new EditText(this); e.setHint("IP del anfitrión, ej. 192.168.1.50");
+                    new AlertDialog.Builder(this).setTitle("Unirme").setView(e)
+                        .setPositiveButton("Conectar",(dd,ww)->startMp(2,e.getText().toString().trim()))
+                        .setNegativeButton("Cancelar",null).show();
+                }
+            }).show();
+    }
+    void startMp(int mode,String hostIp){
+        try{
+            mpSock=new DatagramSocket(47633); mpSock.setSoTimeout(500);
+            mpMode=mode;
+            if(mode==2)mpPeer=InetAddress.getByName(hostIp);
+            toast(mode==1?"Sala creada: dile tu IP "+localIp():"Conectando a "+hostIp+"…");
+            new Thread(this::mpLoop).start();
+            new Thread(this::mpSendLoop).start();
+        }catch(Exception e){ mpMode=0; toast("Multijugador falló: "+e.getMessage()); }
+    }
+    void stopMp(){
+        mpMode=0; mpPeer=null;
+        if(mpSock!=null){mpSock.close();mpSock=null;}
+        for(int i=0;i<16;i++){Native.setButtonPort(0,i,localBtn[i]);Native.setButtonPort(1,i,false);}
+        toast("Multijugador detenido");
+    }
+    void mpSend(byte[] data){
+        if(mpSock==null||mpPeer==null)return;
+        try{ mpSock.send(new DatagramPacket(data,data.length,mpPeer,47633)); }catch(Exception ignored){}
+    }
+    void mpSendLoop(){
+        long lastSync=0;
+        while(mpMode!=0&&running){
+            try{
+                if(mpMode==2&&mpPeer!=null)mpSend(new byte[]{'H'});
+                int m=localMask();
+                mpSend(new byte[]{'I',(byte)(m&0xff),(byte)((m>>8)&0xff)});
+                // anfitrión resincroniza estado cada 30 s para corregir desync
+                if(mpMode==1&&mpPeer!=null&&System.currentTimeMillis()-lastSync>30000){
+                    lastSync=System.currentTimeMillis(); sendState();
+                }
+                Thread.sleep(33);
+            }catch(Exception ignored){}
+        }
+    }
+    void sendState(){
+        byte[] s; synchronized(LOCK){s=Native.serialize();}
+        if(s==null)return;
+        int chunk=1000,total=(s.length+chunk-1)/chunk;
+        for(int i=0;i<total;i++){
+            int len=Math.min(chunk,s.length-i*chunk);
+            byte[] pkt=new byte[5+len]; pkt[0]='S';
+            pkt[1]=(byte)(i&0xff); pkt[2]=(byte)((i>>8)&0xff);
+            pkt[3]=(byte)(total&0xff); pkt[4]=(byte)((total>>8)&0xff);
+            System.arraycopy(s,i*chunk,pkt,5,len); mpSend(pkt);
+        }
+    }
+    void mpLoop(){
+        byte[] buf=new byte[2048];
+        while(mpMode!=0&&running){
+            try{
+                DatagramPacket pkt=new DatagramPacket(buf,buf.length);
+                mpSock.receive(pkt);
+                if(mpMode==1&&mpPeer==null){
+                    mpPeer=pkt.getAddress();
+                    runOnUiThread(()->{Extras.unlock(this,"multi");
+                        toast("👥 Invitado conectado: "+mpPeer.getHostAddress());});
+                    sendState();
+                }
+                byte[] d=pkt.getData(); int len=pkt.getLength();
+                if(len>=3&&d[0]=='I'){
+                    int mask=(d[1]&0xff)|((d[2]&0xff)<<8);
+                    if(mask!=remoteMask){remoteMask=mask;applyRemoteMask(mask);}
+                } else if(mpMode==2&&len>5&&d[0]=='S'){
+                    int idx=(d[1]&0xff)|((d[2]&0xff)<<8);
+                    int total=(d[3]&0xff)|((d[4]&0xff)<<8);
+                    synchronized(stateChunks){
+                        if(total!=stateTotal){stateChunks.clear();stateTotal=total;}
+                        stateChunks.put(idx,Arrays.copyOfRange(d,5,len));
+                        if(stateChunks.size()==total){
+                            ByteArrayOutputStream bos=new ByteArrayOutputStream();
+                            for(int i=0;i<total;i++)bos.write(stateChunks.get(i));
+                            stateChunks.clear(); stateTotal=0;
+                            synchronized(LOCK){Native.unserialize(bos.toByteArray());}
+                            runOnUiThread(()->{Extras.unlock(this,"multi");
+                                toast("👥 Sincronizado con anfitrión");});
+                        }
+                    }
+                }
+            }catch(SocketTimeoutException ignored){}
+            catch(Exception e){ if(mpMode!=0)try{Thread.sleep(200);}catch(Exception ignored2){} }
+        }
     }
     File stateDir(){File f=new File(getFilesDir(),"states/"+MainActivity.base(rom));f.mkdirs();return f;}
     void slots(boolean save){
@@ -326,7 +556,7 @@ public class EmulatorActivity extends Activity {
                 try{
                     if(save){ byte[] s; synchronized(LOCK){s=Native.serialize();}
                         if(s==null){toast("El núcleo no pudo guardar");return;}
-                        writeAll(f,s); saveThumb(w+1); toast("Guardado slot "+(w+1)); }
+                        writeAll(f,s); saveThumb(w+1); Extras.unlock(this,"state"); toast("Guardado slot "+(w+1)); }
                     else if(f.isFile()){ synchronized(LOCK){Native.unserialize(readAll(f));}
                         toast("Cargado slot "+(w+1)); }
                     else toast("Slot vacío");
@@ -399,7 +629,7 @@ public class EmulatorActivity extends Activity {
             }).show();
     }
     void saveCheats(List<String> list){
-        prefs.edit().putString("cheats_"+rom.getName(),String.join("\n",list)).apply();
+        prefs.edit().putString("cheats_"+rom.getName(),String.join("\n",list)).apply(); Extras.unlock(this,"cheat");
         synchronized(LOCK){applyCheats();}
     }
     void screenshot(){
@@ -408,7 +638,7 @@ public class EmulatorActivity extends Activity {
             File f=new File(dir,MainActivity.base(rom)+"-"+System.currentTimeMillis()+".png");
             try(OutputStream o=new FileOutputStream(f)){
                 view.bmp.compress(Bitmap.CompressFormat.PNG,100,o); }
-            toast("Captura: "+f.getAbsolutePath());
+            Extras.unlock(this,"shot"); toast("Captura: "+f.getAbsolutePath());
         }catch(Exception e){toast("Captura falló");}
     }
     static byte[] readAll(File f) throws IOException {
@@ -429,12 +659,12 @@ public class EmulatorActivity extends Activity {
     void toast(String s){Toast.makeText(this,s,Toast.LENGTH_SHORT).show();}
     @Override public boolean onKeyDown(int code,KeyEvent ev){
         Integer id=keyMap(code);
-        if(id!=null){Native.setButton(id,true);return true;}
+        if(id!=null){setBtn(id,true);return true;}
         return super.onKeyDown(code,ev);
     }
     @Override public boolean onKeyUp(int code,KeyEvent ev){
         Integer id=keyMap(code);
-        if(id!=null){Native.setButton(id,false);return true;}
+        if(id!=null){setBtn(id,false);return true;}
         return super.onKeyUp(code,ev);
     }
     Integer keyMap(int c){
@@ -458,9 +688,13 @@ public class EmulatorActivity extends Activity {
         super.onPause(); saveRam();
         long t=prefs.getLong("time_"+rom.getName(),0)+(System.currentTimeMillis()-startedAt);
         prefs.edit().putLong("time_"+rom.getName(),t).apply(); startedAt=System.currentTimeMillis();
+        long totalAll=0; for(Map.Entry<String,?> e:prefs.getAll().entrySet())
+            if(e.getKey().startsWith("time_")&&e.getValue() instanceof Long)totalAll+=(Long)e.getValue();
+        if(totalAll>=600000)Extras.unlock(this,"ten");
+        if(totalAll>=3600000)Extras.unlock(this,"hour");
     }
     @Override protected void onDestroy(){
-        running=false; saveRam();
+        running=false; if(mpMode!=0)stopMp(); saveRam();
         synchronized(LOCK){Native.unload();}
         if(audio!=null){audio.stop();audio.release();}
         super.onDestroy();

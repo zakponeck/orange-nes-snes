@@ -51,7 +51,7 @@ static struct {
 #define MAX_H 512
 static uint16_t framebuf[MAX_W * MAX_H];
 static unsigned frame_w = 256, frame_h = 240, pixel_format = 2;
-static volatile int buttons[16];
+static volatile int buttons[2][16];
 static char system_dir[1024] = "", save_dir[1024] = "";
 static double sample_rate = 48000;
 
@@ -114,8 +114,8 @@ static size_t audio_batch_cb(const int16_t* data, size_t frames) {
 static void poll_cb(void) {}
 static int16_t state_cb(unsigned port, unsigned device, unsigned index, unsigned id) {
     (void)index;
-    if (port != 0 || device != 1 || id >= 16) return 0; // RETRO_DEVICE_JOYPAD
-    return buttons[id] ? 1 : 0;
+    if (port > 1 || device != 1 || id >= 16) return 0; // RETRO_DEVICE_JOYPAD, 2 jugadores
+    return buttons[port][id] ? 1 : 0;
 }
 #define SYM(name) do { R.name = dlsym(handle, "retro_" #name); if (!R.name) return JNI_FALSE; } while (0)
 
@@ -152,7 +152,7 @@ JNIEXPORT jboolean JNICALL Java_com_zakponeck_orangenessnes_Native_loadGame(JNIE
     bool ok = R.load_game(&info);
     (*env)->ReleaseStringUTFChars(env, path, p);
     if (ok) {
-        R.set_controller_port_device(0, 1);
+        R.set_controller_port_device(0, 1); R.set_controller_port_device(1, 1);
         struct retro_system_av_info av; memset(&av, 0, sizeof(av));
         R.get_system_av_info(&av);
         if (av.timing.sample_rate > 8000) sample_rate = av.timing.sample_rate;
@@ -182,7 +182,10 @@ JNIEXPORT jint JNICALL Java_com_zakponeck_orangenessnes_Native_drainAudio(JNIEnv
     return n;
 }
 JNIEXPORT void JNICALL Java_com_zakponeck_orangenessnes_Native_setButton(JNIEnv* env, jclass cls, jint id, jboolean p) {
-    (void)env; (void)cls; if (id >= 0 && id < 16) buttons[id] = p ? 1 : 0;
+    (void)env; (void)cls; if (id >= 0 && id < 16) buttons[0][id] = p ? 1 : 0;
+}
+JNIEXPORT void JNICALL Java_com_zakponeck_orangenessnes_Native_setButtonPort(JNIEnv* env, jclass cls, jint port, jint id, jboolean p) {
+    (void)env; (void)cls; if (port >= 0 && port < 2 && id >= 0 && id < 16) buttons[port][id] = p ? 1 : 0;
 }
 JNIEXPORT void JNICALL Java_com_zakponeck_orangenessnes_Native_reset(JNIEnv* env, jclass cls) { (void)env; (void)cls; if (handle) R.reset(); }
 JNIEXPORT jbyteArray JNICALL Java_com_zakponeck_orangenessnes_Native_serialize(JNIEnv* env, jclass cls) {

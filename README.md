@@ -13,8 +13,14 @@ Créditos también en la app: botón **⚙ Ajustes** en la pantalla principal.
 - **10 estados** por juego con miniatura, **rewind** de ~30 s, **cheats**
   (Game Genie NES / Game Genie y Pro Action Replay SNES), velocidad
   0.5x/1x/2x/4x, captura PNG, filtro píxel/suave, sonido con silencio.
-- **Sync:** respaldo ZIP de saves/estados/carátulas (exportar/importar) y
-  subida/bajada por **WebDAV** con tu servidor.
+- **Sync:** respaldo ZIP de saves/estados/carátulas/notas (exportar/importar),
+  subida/bajada por **WebDAV** y versiones locales (últimas 5).
+- **v1.3:** multijugador **WiFi** mismo juego (anfitrión P1 / invitado P2 por IP,
+  sincronización de estado), carátula online **solo si la pides** (libretro
+  thumbnails), parches **IPS/UPS/BPS** creando ROM nueva, logros locales +
+  perfil RetroAchievements, estadísticas, skins, shaders CRT/LCD/scanlines/
+  saturado/viñeta, grabación **MP4** 10 s, notas/guías offline, acceso directo
+  por juego y volumen por juego.
 - APK universal: arm64-v8a, armeabi-v7a, x86_64 y x86. Android 7+.
 - **GitHub Actions:** workflow listo en `docs/build.yml` y secrets de firma ya
   configurados; falta moverlo a `.github/workflows/build.yml` con un acceso con
