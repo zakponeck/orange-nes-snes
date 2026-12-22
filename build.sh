@@ -92,4 +92,5 @@ bad=[i.filename for i in z.infolist() if (i.filename=="resources.arsc" or i.file
 assert not bad,bad
 print("APK universal OK:",", ".join(sys.argv[2:]))
 PY
+cp "$OUT" "$ROOT/orange.apk"
 ls -lh "$OUT"; echo "APK listo: $OUT"
