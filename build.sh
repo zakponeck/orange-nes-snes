@@ -14,21 +14,20 @@ ABIS="${ABIS:-arm64-v8a armeabi-v7a x86_64 x86}"
 echo "FCEUmm $(git -C "$WORK/fceumm" rev-parse HEAD)"
 echo "bsnes-mercury $(git -C "$WORK/bsnes" rev-parse HEAD)"
 cp "$WORK/bsnes/LICENSE" app/src/main/assets/LICENSE-bsnes-mercury.txt || true
-ls "$WORK/fceumm"/COPYING* "$WORK/fceumm"/LICENSE* >/dev/null 2>&1 && \
-  cp "$WORK/fceumm"/COPYING* app/src/main/assets/LICENSE-FCEUmm.txt 2>/dev/null || true
+cp "$WORK/fceumm/Copying" app/src/main/assets/LICENSE-FCEUmm.txt
 
 rm -rf "$WORK/apk"; mkdir -p "$WORK/apk/lib"
 for ABI in $ABIS; do
   echo "=== NES FCEUmm $ABI ==="
   (cd "$WORK/fceumm/jni" && "$ANDROID_NDK_HOME/ndk-build" -j"$(nproc)" \
-     APP_ABI="$ABI" APP_PLATFORM=android-24 NDK_PROJECT_PATH=. \
+     APP_ABI="$ABI" APP_PLATFORM=android-24 APP_OPTIM=release NDK_PROJECT_PATH=. \
      APP_BUILD_SCRIPT=./Android.mk NDK_APPLICATION_MK=./Application.mk)
   mkdir -p "$WORK/apk/lib/$ABI"
   cp "$(find "$WORK/fceumm/jni/libs/$ABI" -name '*.so' | head -1)" "$WORK/apk/lib/$ABI/libfceumm.so"
 
   echo "=== SNES bsnes-mercury $ABI ==="
   (cd "$WORK/bsnes/target-libretro/jni" && "$ANDROID_NDK_HOME/ndk-build" -j"$(nproc)" \
-     APP_ABI="$ABI" APP_PLATFORM=android-24 NDK_PROJECT_PATH=. \
+     APP_ABI="$ABI" APP_PLATFORM=android-24 APP_OPTIM=release NDK_PROJECT_PATH=. \
      APP_BUILD_SCRIPT=./Android.mk NDK_APPLICATION_MK=./Application.mk)
   cp "$(find "$WORK/bsnes/target-libretro/jni/libs/$ABI" -name '*.so' | head -1)" "$WORK/apk/lib/$ABI/libbsnes.so"
 

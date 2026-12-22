@@ -41,10 +41,11 @@ public class MainActivity extends Activity {
         sub.setText("NES con FCEUmm · SNES con bsnes-mercury · sin juegos ni BIOS incluidos");
         sub.setTextColor(Color.rgb(255,183,120)); sub.setTextSize(14); root.addView(sub);
         LinearLayout row=new LinearLayout(this); row.setOrientation(LinearLayout.HORIZONTAL);
-        row.addView(btn("＋ Importar ROMs",v->pick(REQ_IMPORT,true)));
-        row.addView(btn("🔎 Escanear carpeta",v->{
+        row.addView(btn("＋ ROMs",v->pick(REQ_IMPORT,true)));
+        row.addView(btn("🔎 Carpeta",v->{
             Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE); startActivityForResult(i,REQ_SCAN); }));
         row.addView(btn("☁ Sync",v->syncDialog()));
+        row.addView(btn("⚙ Ajustes",v->settings()));
         root.addView(row);
         LinearLayout chips=new LinearLayout(this); chips.setOrientation(LinearLayout.HORIZONTAL);
         for(String f:new String[]{"Todos","NES","SNES","★ Favoritos"})
@@ -155,6 +156,16 @@ public class MainActivity extends Activity {
                 else if(w==4)confirmDelete(f);
                 else credits();
             }).show();
+    }
+    void settings(){
+        new AlertDialog.Builder(this).setTitle("⚙ Ajustes")
+            .setMessage("Orange NES+SNES v1.2\nCréditos: zakponeck\nvargvikernes05@gmail.com\n\n"+
+            "NES: FCEUmm (libretro), GPL-2.0.\nSNES: bsnes-mercury (libretro), GPL-3.0.\n"+
+            "Puente libretro propio. Licencias completas dentro del APK (assets).\n\n"+
+            "APK universal: arm64-v8a, armeabi-v7a, x86_64 y x86. Android 7+.\n"+
+            "Controles: en el juego, botón ☰ → Editar controles (mover, pellizcar, tamaño y opacidad).\n\n"+
+            "No incluye juegos, ROMs ni BIOS. Usa solo copias de tus propios cartuchos.")
+            .setPositiveButton("OK",null).show();
     }
     void credits(){
         new AlertDialog.Builder(this).setTitle("Créditos")
