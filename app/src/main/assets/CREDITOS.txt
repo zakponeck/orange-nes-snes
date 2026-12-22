@@ -1,0 +1,4 @@
+Orange NES+SNES
+NES: FCEUmm GPL-2.0 https://github.com/libretro/libretro-fceumm
+SNES: bsnes-mercury GPL-3.0 https://github.com/libretro/bsnes-mercury
+Sin juegos ni BIOS.
