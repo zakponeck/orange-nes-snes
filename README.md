@@ -25,6 +25,12 @@ Créditos también en la app: botón **⚙ Ajustes** en la pantalla principal.
   más grandes), controles siempre dentro de la zona segura (barras/corte de
   pantalla, sin recorte al mover/redimensionar), biblioteca con medidas en dp,
   botones ≥48dp, estado vacío claro y dibujo sin asignaciones por fotograma.
+- **v1.3.2 (pulido):** biblioteca fluida (filas recicladas, carátulas en
+  caché y al tamaño visible, buscar/filtrar sin reescanear disco, filtro
+  activo resaltado, botones redondos con texto completo), batería (al salir
+  a segundo plano se pausa emulación y audio; pantalla encendida jugando),
+  dibujo sin asignaciones por fotograma (controles, shaders, viñeta),
+  SELECT/START con texto que cabe siempre y controles recolocados al rotar.
 - APK universal: arm64-v8a, armeabi-v7a, x86_64 y x86. Android 7+.
 - **GitHub Actions:** workflow activo en `.github/workflows/build.yml`;
   compila el APK firmado en cada push a `main` y lo sube como artefacto.

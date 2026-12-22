@@ -15,6 +15,7 @@ import java.nio.charset.StandardCharsets;
 
 public class EmulatorActivity extends Activity {
     File rom; boolean snes, running, editMode, muted, smooth=true;
+    volatile boolean paused; // en segundo plano no emula ni suena (batería)
     double speed=1; long startedAt;
     GameView view; FrameLayout root; SharedPreferences prefs;
     int insetL,insetT,insetR,insetB; // zona segura: los controles nunca quedan bajo barras/corte
@@ -66,6 +67,9 @@ public class EmulatorActivity extends Activity {
             insetL=in.getSystemWindowInsetLeft(); insetT=in.getSystemWindowInsetTop();
             insetR=in.getSystemWindowInsetRight(); insetB=in.getSystemWindowInsetBottom();
             layoutPad(); return in; });
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        root.addOnLayoutChangeListener((v,l,t,r,bt,ol,ot,or,ob)->{
+            if(r-l!=or-ol||bt-t!=ob-ot)layoutPad(); }); // rotación: controles en zona segura
         setContentView(root);
         buildPad();
         if(!loadCore()){ toast("No se pudo cargar el núcleo"); finish(); return; }
@@ -150,6 +154,8 @@ public class EmulatorActivity extends Activity {
         final boolean[] dirs=new boolean[4]; // arriba, abajo, izquierda, derecha
         final Paint fill=new Paint(Paint.ANTI_ALIAS_FLAG), stroke=new Paint(Paint.ANTI_ALIAS_FLAG),
                     text=new Paint(Paint.ANTI_ALIAS_FLAG), shadow=new Paint(Paint.ANTI_ALIAS_FLAG);
+        final RectF rect=new RectF(); final Path cross=new Path(), arrowPath=new Path();
+        final Paint.FontMetrics fm=new Paint.FontMetrics(); // sin asignaciones por dibujo
         PadView(Context c,Def d){ super(c); def=d;
             stroke.setStyle(Paint.Style.STROKE); text.setColor(Color.WHITE);
             text.setTypeface(Typeface.create(Typeface.DEFAULT,Typeface.BOLD));
@@ -176,7 +182,7 @@ public class EmulatorActivity extends Activity {
             stroke.setColor(withAlpha(skinColor(def.color),pressed?255:190));
             stroke.setStrokeWidth(dp(2));
             if(def.kind==1){
-                RectF rect=new RectF(inset,inset,w-inset,h-inset);
+                rect.set(inset,inset,w-inset,h-inset);
                 cv.drawRoundRect(rect,h/2f,h/2f,fill);
                 cv.drawRoundRect(rect,h/2f,h/2f,stroke);
             }else{
@@ -187,15 +193,17 @@ public class EmulatorActivity extends Activity {
             }
             float ts=def.kind==1?Math.min(h*.34f,dp(17)):Math.min(w,h)*(def.kind==3?.42f:.40f);
             text.setTextSize(ts);
+            float tw=text.measureText(def.name), maxTw=w-dp(12);
+            if(tw>maxTw&&tw>0)text.setTextSize(ts*maxTw/tw); // texto completo, sin recorte
             text.setShadowLayer(dp(2),0,dp(1),Color.argb(160,0,0,0));
-            Paint.FontMetrics fm=text.getFontMetrics();
+            text.getFontMetrics(fm);
             cv.drawText(def.name,cx,cy-(fm.ascent+fm.descent)/2f,text);
             text.clearShadowLayer();
         }
         void drawDpad(Canvas cv,float w,float h){
             float cx=w/2f,cy=h/2f,arm=Math.min(w,h)*.34f,half=arm/2f;
             float l=dp(3),t=dp(3),r=w-dp(3),b=h-dp(3),rad=dp(14);
-            Path cross=new Path();
+            cross.reset();
             cross.moveTo(cx-half+rad,t);
             cross.lineTo(cx+half-rad,t); cross.quadTo(cx+half,t,cx+half,t+rad);
             cross.lineTo(cx+half,cy-half); cross.lineTo(r-rad,cy-half);
@@ -229,7 +237,7 @@ public class EmulatorActivity extends Activity {
             arrow(cv,cx-off,cy,2,a); arrow(cv,cx+off,cy,3,a);
         }
         void arrow(Canvas cv,float x,float y,int dir,float a){
-            Path p=new Path();
+            Path p=arrowPath; p.reset();
             if(dir==0){p.moveTo(x,y-a);p.lineTo(x-a*.8f,y+a*.7f);p.lineTo(x+a*.8f,y+a*.7f);}
             else if(dir==1){p.moveTo(x,y+a);p.lineTo(x-a*.8f,y-a*.7f);p.lineTo(x+a*.8f,y-a*.7f);}
             else if(dir==2){p.moveTo(x-a,y);p.lineTo(x+a*.7f,y-a*.8f);p.lineTo(x+a*.7f,y+a*.8f);}
@@ -298,6 +306,8 @@ public class EmulatorActivity extends Activity {
         gameThread=new Thread(()->{
             long next=System.nanoTime();
             while(running){
+                if(paused){ try{Thread.sleep(60);}catch(Exception ignored){}
+                    next=System.nanoTime(); continue; }
                 synchronized(LOCK){
                     Native.runFrame();
                     if(speed>=2)Native.runFrame();
@@ -328,7 +338,8 @@ public class EmulatorActivity extends Activity {
             .setBufferSizeInBytes(Math.max(min,16384)).build();
         audio.play();
         new Thread(()->{ short[] buf=new short[4096];
-            while(running){ int n=Native.drainAudio(buf);
+            while(running){ if(paused){ try{Thread.sleep(60);}catch(Exception ignored){} continue; }
+                int n=Native.drainAudio(buf);
                 if(n>0&&!muted){ if(volume<100)for(int i=0;i<n;i++)buf[i]=(short)(buf[i]*volume/100);
                     audio.write(buf,0,n); }
                 else try{Thread.sleep(8);}catch(Exception ignored){} }
@@ -337,7 +348,11 @@ public class EmulatorActivity extends Activity {
     class GameView extends View{
         final ByteBuffer buf=ByteBuffer.allocateDirect(512*512*2).order(ByteOrder.nativeOrder());
         final Paint framePaint=new Paint(); // reutilizado: sin asignaciones por fotograma
+        final RectF dest=new RectF();
+        final ColorMatrixColorFilter satFilter; // creado una vez, no por fotograma
         Bitmap bmp; int bw,bh;
+        { ColorMatrix cm=new ColorMatrix(); cm.setSaturation(1.6f);
+          satFilter=new ColorMatrixColorFilter(cm); }
         GameView(Context c){super(c);}
         @Override protected void onDraw(Canvas cv){
             cv.drawColor(Color.BLACK);
@@ -348,9 +363,9 @@ public class EmulatorActivity extends Activity {
             float scale=Math.min((float)getWidth()/w,(float)getHeight()/h);
             float dw=w*scale,dh=h*scale,x=(getWidth()-dw)/2,y=(getHeight()-dh)/2;
             Paint p=framePaint; p.reset(); p.setFilterBitmap(smooth);
-            if(shader==4){ ColorMatrix cm=new ColorMatrix(); cm.setSaturation(1.6f);
-                p.setColorFilter(new ColorMatrixColorFilter(cm)); }
-            cv.drawBitmap(bmp,null,new RectF(x,y,x+dw,y+dh),p);
+            if(shader==4)p.setColorFilter(satFilter);
+            dest.set(x,y,x+dw,y+dh);
+            cv.drawBitmap(bmp,null,dest,p);
             drawShader(cv,x,y,dw,dh);
             if(recording&&(frameCount%4==0)&&recFrames.size()<150){
                 try{recFrames.add(bmp.copy(Bitmap.Config.ARGB_8888,false));}catch(Exception ignored){}
@@ -359,6 +374,7 @@ public class EmulatorActivity extends Activity {
         }
     }
     final Paint shaderPaint=new Paint();
+    RadialGradient vignette; float vigW,vigH;
     void drawShader(Canvas cv,float x,float y,float dw,float dh){
         if(shader==0||shader==4)return;
         Paint sp=shaderPaint; sp.reset();
@@ -373,10 +389,11 @@ public class EmulatorActivity extends Activity {
             float sx=Math.max(3,dw/160f), sy=Math.max(3,dh/144f);
             for(float xx=x;xx<x+dw;xx+=sx)cv.drawRect(xx,y,xx+1,y+dh,sp);
             for(float yy=y;yy<y+dh;yy+=sy)cv.drawRect(x,yy,x+dw,yy+1,sp);
-        } else if(shader==5){ // viñeta
-            RadialGradient g=new RadialGradient(x+dw/2,y+dh/2,Math.max(dw,dh)*.72f,
-                Color.TRANSPARENT,Color.argb(170,0,0,0),Shader.TileMode.CLAMP);
-            sp.setShader(g); cv.drawRect(x,y,x+dw,y+dh,sp);
+        } else if(shader==5){ // viñeta (gradiente en caché, no por fotograma)
+            if(vignette==null||vigW!=dw||vigH!=dh){ vigW=dw; vigH=dh;
+                vignette=new RadialGradient(x+dw/2,y+dh/2,Math.max(dw,dh)*.72f,
+                    Color.TRANSPARENT,Color.argb(170,0,0,0),Shader.TileMode.CLAMP); }
+            sp.setShader(vignette); cv.drawRect(x,y,x+dw,y+dh,sp);
         }
     }
     void menu(){
@@ -408,7 +425,7 @@ public class EmulatorActivity extends Activity {
     }
 
     void volumeDialog(){
-        SeekBar sb=new SeekBar(this); sb.setMax(100); sb.setProgress(volume);
+        SeekBar sb=new SeekBar(this); sb.setMax(100); sb.setProgress(volume); sb.setMinimumHeight((int)dp(52));
         new AlertDialog.Builder(this).setTitle("🔊 Volumen de "+MainActivity.base(rom)).setView(sb)
             .setPositiveButton("Guardar",(d,w)->{volume=sb.getProgress();muted=false;
                 prefs.edit().putInt("vol_"+rom.getName(),volume).apply();
@@ -467,7 +484,8 @@ public class EmulatorActivity extends Activity {
                 "Unirme con IP del anfitrión (soy P2)"},(d,w)->{
                 if(w==0)startMp(1,null);
                 else{
-                    EditText e=new EditText(this); e.setHint("IP del anfitrión, ej. 192.168.1.50");
+                    EditText e=new EditText(this); e.setMinHeight((int)dp(52));
+                    e.setHint("IP del anfitrión, ej. 192.168.1.50");
                     new AlertDialog.Builder(this).setTitle("Unirme").setView(e)
                         .setPositiveButton("Conectar",(dd,ww)->startMp(2,e.getText().toString().trim()))
                         .setNegativeButton("Cancelar",null).show();
@@ -586,13 +604,13 @@ public class EmulatorActivity extends Activity {
         synchronized(LOCK){Native.unserialize(s);} toast("↶ Rewind");
     }
     void editControls(){
-        editMode=true; toast("Arrastra botones · pellizca para tamaño · ☰ para terminar");
+        editMode=true; toast("Arrastra botones · pellizca para tamaño · pulsa Listo para terminar");
         LinearLayout col=new LinearLayout(this); col.setOrientation(LinearLayout.VERTICAL);
         TextView t=new TextView(this); t.setText("Tamaño general"); col.addView(t);
-        SeekBar size=new SeekBar(this); size.setMax(100);
+        SeekBar size=new SeekBar(this); size.setMax(100); size.setMinimumHeight((int)dp(52));
         size.setProgress((int)(prefs.getFloat("pad_size",1)*50)); col.addView(size);
         TextView t2=new TextView(this); t2.setText("Opacidad"); col.addView(t2);
-        SeekBar alpha=new SeekBar(this); alpha.setMax(100);
+        SeekBar alpha=new SeekBar(this); alpha.setMax(100); alpha.setMinimumHeight((int)dp(52));
         alpha.setProgress((int)(prefs.getFloat("pad_alpha",.92f)*100)); col.addView(alpha);
         new AlertDialog.Builder(this).setTitle("Editar controles").setView(col)
             .setPositiveButton("Listo",(d,w)->{editMode=false;
@@ -626,7 +644,7 @@ public class EmulatorActivity extends Activity {
         new AlertDialog.Builder(this).setTitle(snes?"Cheats SNES (Game Genie / Pro Action Replay)":"Cheats NES (Game Genie)")
             .setItems(names,(d,w)->{
                 if(w==list.size()){
-                    EditText e=new EditText(this); e.setHint("Nombre:: CÓDIGO");
+                    EditText e=new EditText(this); e.setMinHeight((int)dp(52)); e.setHint("Nombre:: CÓDIGO");
                     new AlertDialog.Builder(this).setTitle("Nuevo cheat").setView(e)
                         .setPositiveButton("Agregar",(dd,ww)->{
                             String v=e.getText().toString().trim();
@@ -696,8 +714,15 @@ public class EmulatorActivity extends Activity {
             default:return null;
         }
     }
+    @Override protected void onResume(){
+        super.onResume(); paused=false; startedAt=System.currentTimeMillis();
+        if(audio!=null)try{audio.play();}catch(Exception ignored){}
+        layoutPad();
+    }
     @Override protected void onPause(){
-        super.onPause(); saveRam();
+        super.onPause(); paused=true; // no emular/sonar en segundo plano
+        if(audio!=null)try{audio.pause();}catch(Exception ignored){}
+        saveRam();
         long t=prefs.getLong("time_"+rom.getName(),0)+(System.currentTimeMillis()-startedAt);
         prefs.edit().putLong("time_"+rom.getName(),t).apply(); startedAt=System.currentTimeMillis();
         long totalAll=0; for(Map.Entry<String,?> e:prefs.getAll().entrySet())

@@ -83,9 +83,10 @@ final class Extras {
     static void raConfig(Activity a){
         SharedPreferences p=a.getSharedPreferences("orange",Context.MODE_PRIVATE);
         LinearLayout col=new LinearLayout(a); col.setOrientation(LinearLayout.VERTICAL);
-        EditText user=new EditText(a); user.setHint("Usuario RetroAchievements");
+        int dp52=Math.round(52*a.getResources().getDisplayMetrics().density);
+        EditText user=new EditText(a); user.setMinHeight(dp52); user.setHint("Usuario RetroAchievements");
         user.setText(p.getString("ra_user","")); col.addView(user);
-        EditText key=new EditText(a); key.setHint("API key (solo en tu teléfono)");
+        EditText key=new EditText(a); key.setMinHeight(dp52); key.setHint("API key (solo en tu teléfono)");
         key.setInputType(129); col.addView(key);
         new AlertDialog.Builder(a).setTitle("RetroAchievements (perfil)").setView(col)
             .setMessage("Consulta puntos y logros recientes. El desbloqueo dentro del juego no está en estos núcleos libretro.")
@@ -128,7 +129,8 @@ final class Extras {
         File f=notesFile(a,rom); String cur="";
         try{ if(f.isFile())cur=new String(readAll(new FileInputStream(f)),StandardCharsets.UTF_8); }
         catch(Exception ignored){}
-        EditText e=new EditText(a); e.setHint("Notas y guía offline. Checklist: [ ] pendiente, [x] hecho");
+        EditText e=new EditText(a); e.setPadding(24,24,24,24);
+        e.setHint("Notas y guía offline. Checklist: [ ] pendiente, [x] hecho");
         e.setText(cur); e.setMinLines(8); e.setGravity(android.view.Gravity.TOP);
         new AlertDialog.Builder(a).setTitle("📝 "+MainActivity.base(rom)).setView(e)
             .setPositiveButton("Guardar",(d,w)->{
