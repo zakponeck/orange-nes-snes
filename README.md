@@ -16,8 +16,12 @@ Créditos también en la app: botón **⚙ Ajustes** en la pantalla principal.
 - **Sync:** respaldo ZIP de saves/estados/carátulas (exportar/importar) y
   subida/bajada por **WebDAV** con tu servidor.
 - APK universal: arm64-v8a, armeabi-v7a, x86_64 y x86. Android 7+.
-- Compilación automática en **GitHub Actions**; el APK firmado se publica en
-  **GitHub Releases** al etiquetar `v*`.
+- **GitHub Actions:** workflow listo en `docs/build.yml` y secrets de firma ya
+  configurados; falta moverlo a `.github/workflows/build.yml` con un acceso con
+  permiso `workflow` (el token actual no lo tiene y GitHub rechaza el push).
+  Al activarlo, compila en cada push a `main` y publica el APK firmado en
+  **GitHub Releases** al etiquetar `v*`. Mientras tanto el APK se compila con
+  `./build.sh` y se publica en Releases con la misma firma.
 
 **No incluye juegos, ROMs ni BIOS.** Usa solo copias de tus propios cartuchos.
 Formatos: `.nes .fds .unf .unif` y `.sfc .smc .fig .swc .bs` (también dentro de ZIP).

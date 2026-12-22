@@ -3,7 +3,6 @@ on:
   push:
     branches: [main]
     tags: ['v*']
-  pull_request:
   workflow_dispatch:
 permissions:
   contents: write
@@ -42,5 +41,5 @@ jobs:
         run: |
           gh release create "$GITHUB_REF_NAME" Orange-NES-SNES-v*.apk \
             --title "Orange NES+SNES $GITHUB_REF_NAME" \
-            --notes "Una APK: NES (FCEUmm) + SNES (bsnes-mercury). Biblioteca, carátulas, controles movibles/redimensionables, 10 estados, cheats, rewind y sync. Sin juegos ni BIOS." \
+            --notes "Una APK: NES (FCEUmm) + SNES (bsnes-mercury). Biblioteca, carátulas, controles redondos translúcidos movibles/redimensionables, Ajustes con créditos de zakponeck, 10 estados, cheats, rewind y sync. Sin juegos ni BIOS." \
           || gh release upload "$GITHUB_REF_NAME" Orange-NES-SNES-v*.apk --clobber
