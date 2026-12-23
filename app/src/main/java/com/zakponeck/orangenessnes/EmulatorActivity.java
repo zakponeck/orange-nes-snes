@@ -70,6 +70,12 @@ public class EmulatorActivity extends Activity {
         root.setOnApplyWindowInsetsListener((v,in)->{
             insetL=in.getSystemWindowInsetLeft(); insetT=in.getSystemWindowInsetTop();
             insetR=in.getSystemWindowInsetRight(); insetB=in.getSystemWindowInsetBottom();
+            if(android.os.Build.VERSION.SDK_INT>=28&&in.getDisplayCutout()!=null){
+                android.view.DisplayCutout cut=in.getDisplayCutout();
+                insetL=Math.max(insetL,cut.getSafeInsetLeft());
+                insetT=Math.max(insetT,cut.getSafeInsetTop());
+                insetR=Math.max(insetR,cut.getSafeInsetRight());
+                insetB=Math.max(insetB,cut.getSafeInsetBottom()); }
             layoutPad(); return in; });
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         root.addOnLayoutChangeListener((v,l,t,r,bt,ol,ot,or,ob)->{

@@ -36,6 +36,15 @@ public class MainActivity extends Activity {
         protected int sizeOf(String k,Bitmap b){return b.getByteCount();}};
     // Metadatos por juego calculados una vez por refresco (antes: disco en cada fila al hacer scroll)
     final Map<String,String> metaCache=new HashMap<>();
+    // v1.5.2: sin disco ni prefs por fila; todo se calcula en el refresco (hilo fondo)
+    final Map<String,Long> coverStamp=new HashMap<>();
+    final Map<String,String> nameLower=new HashMap<>();
+    final Set<String> favNames=new HashSet<>();
+    final Handler ui=new Handler(Looper.getMainLooper());
+    final java.util.concurrent.ExecutorService coverExec=
+        java.util.concurrent.Executors.newFixedThreadPool(2);
+    final Set<String> coverLoading=Collections.synchronizedSet(new HashSet<>());
+    int refreshGen=0; boolean firstLoad=true, firstResume=true; Runnable pendingFilter;
 
     int dp(float v){ return Math.round(v*getResources().getDisplayMetrics().density); }
     File romsDir(){ File f=new File(getFilesDir(),"roms"); f.mkdirs(); return f; }
@@ -84,14 +93,25 @@ public class MainActivity extends Activity {
     void setDrawer(boolean open,boolean animate){
         drawerOpen=open;
         if(open){ drawer.setVisibility(View.VISIBLE); scrim.setVisibility(View.VISIBLE); }
+        drawer.setImportantForAccessibility(open
+            ?View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
+            :View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+        if(contentRoot!=null) contentRoot.setImportantForAccessibility(open
+            ?View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+            :View.IMPORTANT_FOR_ACCESSIBILITY_AUTO);
         float tx=open?0:-drawerW, alpha=open?0.22f:0f;
         if(animate){
-            drawer.animate().translationX(tx).setDuration(220).withEndAction(()->{
+            drawer.animate().cancel(); scrim.animate().cancel();
+            if(contentRoot!=null) contentRoot.animate().cancel();
+            android.view.animation.Interpolator ease=
+                new android.view.animation.DecelerateInterpolator();
+            drawer.animate().translationX(tx).setDuration(220).setInterpolator(ease)
+                .withEndAction(()->{
                 if(!drawerOpen){ drawer.setVisibility(View.INVISIBLE);
                     scrim.setVisibility(View.GONE); } }).start();
-            scrim.animate().alpha(alpha).setDuration(220).start();
+            scrim.animate().alpha(alpha).setDuration(220).setInterpolator(ease).start();
             if(contentRoot!=null) contentRoot.animate()
-                .translationX(open?drawerW:0).setDuration(220).start();
+                .translationX(open?drawerW:0).setDuration(220).setInterpolator(ease).start();
         } else {
             drawer.setTranslationX(tx); scrim.setAlpha(alpha);
             if(contentRoot!=null) contentRoot.setTranslationX(open?drawerW:0);
@@ -103,11 +123,24 @@ public class MainActivity extends Activity {
         if(drawerOpen){ setDrawer(false,true); return; }
         super.onBackPressed();
     }
+    int computeDrawerW(){
+        return Math.min(dp(232),Math.round(getResources().getDisplayMetrics().widthPixels*0.82f)); }
+    @Override public void onConfigurationChanged(android.content.res.Configuration cfg){
+        super.onConfigurationChanged(cfg);
+        // Rotar no recrea la pantalla: recalcular ancho y recolocar sin tapar portadas
+        drawerW=computeDrawerW();
+        if(drawer!=null){ ViewGroup.LayoutParams lp=drawer.getLayoutParams();
+            lp.width=drawerW; drawer.setLayoutParams(lp);
+            drawer.animate().cancel();
+            drawer.setTranslationX(drawerOpen?0:-drawerW); }
+        if(contentRoot!=null){ contentRoot.animate().cancel();
+            contentRoot.setTranslationX(drawerOpen?drawerW:0); }
+    }
     Button drawerItem(String t,Runnable action){
         Button b=new Button(this); b.setText(t); b.setAllCaps(false);
         b.setGravity(Gravity.LEFT|Gravity.CENTER_VERTICAL);
         b.setTextSize(15); b.setTextColor(Color.rgb(236,234,244));
-        b.setMinHeight(dp(46)); b.setPadding(dp(12),0,dp(12),0);
+        b.setMinHeight(dp(48)); b.setPadding(dp(12),0,dp(12),0);
         b.setContentDescription(t);
         GradientDrawable g=new GradientDrawable(); g.setColor(Color.TRANSPARENT);
         g.setCornerRadius(dp(12)); b.setBackground(g);
@@ -123,7 +156,7 @@ public class MainActivity extends Activity {
 
     @Override protected void onCreate(Bundle b){
         super.onCreate(b); prefs=getSharedPreferences("orange",MODE_PRIVATE);
-        drawerW=Math.min(dp(232),Math.round(getResources().getDisplayMetrics().widthPixels*0.82f));
+        drawerW=computeDrawerW();
         shell=new Shell(this); shell.setBackgroundColor(Color.rgb(18,17,24));
         LinearLayout root=new LinearLayout(this); contentRoot=root;
         root.setOrientation(LinearLayout.VERTICAL);
@@ -134,11 +167,11 @@ public class MainActivity extends Activity {
         top.setGravity(Gravity.CENTER_VERTICAL);
         Button menu=new Button(this); menu.setText("☰"); menu.setAllCaps(false);
         menu.setTextSize(18); menu.setTextColor(Color.WHITE);
-        menu.setMinWidth(dp(44)); menu.setMinHeight(dp(44));
+        menu.setMinWidth(dp(48)); menu.setMinHeight(dp(48));
         menu.setPadding(0,0,0,0); menu.setContentDescription("Abrir barra lateral");
         menu.setBackground(roundBg(Color.rgb(35,32,46),Color.rgb(58,54,77)));
         menu.setOnClickListener(v->setDrawer(true,true));
-        top.addView(menu,new LinearLayout.LayoutParams(dp(44),dp(44)));
+        top.addView(menu,new LinearLayout.LayoutParams(dp(48),dp(48)));
         LinearLayout titles=new LinearLayout(this); titles.setOrientation(LinearLayout.VERTICAL);
         titles.setPadding(dp(10),0,dp(8),0);
         titles.addView(label("Orange NES+SNES",19,Color.WHITE,true));
@@ -152,6 +185,8 @@ public class MainActivity extends Activity {
         list.setSelector(new ColorDrawable(Color.TRANSPARENT));
         list.setCacheColorHint(Color.TRANSPARENT); list.setFastScrollEnabled(true);
         list.setScrollingCacheEnabled(false); list.setClipToPadding(false);
+        list.setSmoothScrollbarEnabled(true); list.setScrollbarFadingEnabled(true);
+        list.setOverScrollMode(View.OVER_SCROLL_IF_CONTENT_SCROLLS);
         adapter=makeAdapter(); list.setAdapter(adapter);
         list.setOnItemClickListener((p,v,i,id)->play(shown.get(i)));
         list.setOnItemLongClickListener((p,v,i,id)->{ gameMenu(shown.get(i)); return true; });
@@ -177,7 +212,7 @@ public class MainActivity extends Activity {
         dlp.setMargins(0,dp(14),0,dp(10)); drawerInner.addView(div,dlp);
         search=new EditText(this); search.setHint("Buscar juego…");
         search.setTextColor(Color.WHITE); search.setHintTextColor(Color.rgb(140,134,165));
-        search.setTextSize(15); search.setMinHeight(dp(44)); search.setSingleLine(true);
+        search.setTextSize(15); search.setMinHeight(dp(48)); search.setSingleLine(true);
         search.setPadding(dp(14),0,dp(14),0);
         search.setBackground(roundBg(Color.rgb(35,32,46),Color.rgb(58,54,77)));
         search.setContentDescription("Buscar juego");
@@ -185,9 +220,11 @@ public class MainActivity extends Activity {
         search.setOnEditorActionListener((v,a,e)->{ setDrawer(false,true); return true; });
         search.addTextChangedListener(new TextWatcher(){
             public void beforeTextChanged(CharSequence s,int a,int b,int c){}
-            public void onTextChanged(CharSequence s,int a,int b,int c){ applyFilter(); }
+            public void onTextChanged(CharSequence s,int a,int b,int c){
+                if(pendingFilter!=null) ui.removeCallbacks(pendingFilter);
+                pendingFilter=()->applyFilter(); ui.postDelayed(pendingFilter,120); }
             public void afterTextChanged(Editable s){} });
-        LinearLayout.LayoutParams slp=new LinearLayout.LayoutParams(-1,dp(44));
+        LinearLayout.LayoutParams slp=new LinearLayout.LayoutParams(-1,dp(48));
         slp.setMargins(0,dp(2),0,dp(8)); drawerInner.addView(search,slp);
         String[][] chipRows={{"Todos","NES"},{"SNES","★ Favoritos"}};
         for(String[] rowNames:chipRows){
@@ -196,7 +233,7 @@ public class MainActivity extends Activity {
             for(String f:rowNames){
                 Button c=btn(f,v->{filter=f; applyFilter(); setDrawer(false,true);});
                 chipBtns.add(c);
-                LinearLayout.LayoutParams clp=new LinearLayout.LayoutParams(0,dp(38),1);
+                LinearLayout.LayoutParams clp=new LinearLayout.LayoutParams(0,dp(48),1);
                 clp.setMargins(dp(3),dp(2),dp(3),dp(2)); c.setLayoutParams(clp);
                 chipRow.addView(c);
             }
@@ -224,12 +261,14 @@ public class MainActivity extends Activity {
         shell.addView(drawer,drlp);
         drawer.setTranslationX(-drawerW); drawer.setVisibility(View.INVISIBLE);
         shell.setOnApplyWindowInsetsListener((v,in)->{
-            root.setPadding(dp(14)+in.getSystemWindowInsetLeft(),
-                dp(10)+in.getSystemWindowInsetTop(),
-                dp(14)+in.getSystemWindowInsetRight(),
-                dp(8)+in.getSystemWindowInsetBottom());
-            drawer.setPadding(dp(16)+in.getSystemWindowInsetLeft(),dp(18)+in.getSystemWindowInsetTop(),
-                dp(16),dp(14)+in.getSystemWindowInsetBottom());
+            int l=in.getSystemWindowInsetLeft(), t=in.getSystemWindowInsetTop(),
+                r=in.getSystemWindowInsetRight(), bt=in.getSystemWindowInsetBottom();
+            if(Build.VERSION.SDK_INT>=28&&in.getDisplayCutout()!=null){
+                android.view.DisplayCutout cut=in.getDisplayCutout();
+                l=Math.max(l,cut.getSafeInsetLeft()); t=Math.max(t,cut.getSafeInsetTop());
+                r=Math.max(r,cut.getSafeInsetRight()); bt=Math.max(bt,cut.getSafeInsetBottom()); }
+            root.setPadding(dp(14)+l,dp(10)+t,dp(14)+r,dp(8)+bt);
+            drawer.setPadding(dp(16)+l,dp(18)+t,dp(16),dp(14)+bt);
             return in; });
         setContentView(shell); refresh();
         String playPath=getIntent()==null?null:getIntent().getStringExtra("play");
@@ -244,11 +283,11 @@ public class MainActivity extends Activity {
         b.setTextColor(selected?Color.rgb(24,22,34):Color.rgb(205,200,222)); }
     Button btn(String t,View.OnClickListener l){
         Button b=new Button(this); b.setText(t); b.setAllCaps(false);
-        b.setMinHeight(dp(38)); b.setMinimumWidth(dp(48));
+        b.setMinHeight(dp(48)); b.setMinimumWidth(dp(48));
         b.setMaxLines(1); b.setEllipsize(null); b.setPadding(dp(14),0,dp(14),0);
         b.setContentDescription(t); b.setTextSize(14); styleBtn(b,false);
         b.setOnClickListener(l);
-        LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-2,dp(38));
+        LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-2,dp(48));
         lp.setMargins(dp(3),dp(2),dp(3),dp(2));
         b.setLayoutParams(lp); return b;
     }
@@ -257,29 +296,50 @@ public class MainActivity extends Activity {
         i.setType("*/*"); i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE,multiple);
         startActivityForResult(i,req);
     }
-    void refresh(){ // reescanea disco (importar/volver) sin tirar la caché de carátulas
-        games.clear(); collect(romsDir());
-        Collections.sort(games,(a,b)->a.getName().compareToIgnoreCase(b.getName()));
-        metaCache.clear();
-        for(File f:games){
-            long mins=prefs.getLong("time_"+f.getName(),0)/60000;
-            int states=0; File sd=new File(getFilesDir(),"states/"+base(f));
-            String[] names=sd.isDirectory()?sd.list():null;
-            if(names!=null) for(String s:names) if(s.endsWith(".state")) states++;
-            metaCache.put(f.getAbsolutePath(),system(f)+" · "+(f.length()/1024)+" KB · estados "
-                +states+"/10 · "+mins+" min"+(hasMsu(f)?" · 💿 MSU-1":"")+(hasHdPack(f)?" · 🖼 HD":""));
-        }
-        applyFilter();
+    void refresh(){ refresh(null); }
+    void refresh(Runnable after){ // disco en hilo fondo: arranque y vuelta sin tirones
+        final int gen=++refreshGen;
+        if(firstLoad&&status!=null) status.setText("Cargando biblioteca…");
+        new Thread(()->{
+            List<File> found=new ArrayList<>(); collectInto(romsDir(),found);
+            Collections.sort(found,(a,b)->a.getName().compareToIgnoreCase(b.getName()));
+            Map<String,String> meta=new HashMap<>(), lower=new HashMap<>();
+            Map<String,Long> stamps=new HashMap<>(); Set<String> favs=new HashSet<>();
+            for(File f:found){
+                long mins=prefs.getLong("time_"+f.getName(),0)/60000;
+                int states=0; File sd=new File(getFilesDir(),"states/"+base(f));
+                String[] names=sd.isDirectory()?sd.list():null;
+                if(names!=null) for(String x:names) if(x.endsWith(".state")) states++;
+                meta.put(f.getAbsolutePath(),system(f)+" · "+(f.length()/1024)+" KB · estados "
+                    +states+"/10 · "+mins+" min"+(hasMsu(f)?" · 💿 MSU-1":"")+(hasHdPack(f)?" · 🖼 HD":""));
+                File c=new File(getFilesDir(),"covers/"+base(f)+".png");
+                stamps.put(f.getAbsolutePath(),c.isFile()?c.lastModified():0L);
+                lower.put(f.getAbsolutePath(),f.getName().toLowerCase(Locale.ROOT));
+                if(prefs.getBoolean("fav_"+f.getName(),false)) favs.add(f.getName());
+            }
+            runOnUiThread(()->{
+                if(gen!=refreshGen||isFinishing()) return;
+                firstLoad=false;
+                games.clear(); games.addAll(found);
+                metaCache.clear(); metaCache.putAll(meta);
+                coverStamp.clear(); coverStamp.putAll(stamps);
+                nameLower.clear(); nameLower.putAll(lower);
+                favNames.clear(); favNames.addAll(favs);
+                applyFilter(); if(after!=null) after.run();
+            });
+        },"orange-library").start();
     }
     void applyFilter(){ // buscar/filtrar NO toca disco: fluido con bibliotecas grandes
         if(list==null||status==null)return;
+        if(pendingFilter!=null){ ui.removeCallbacks(pendingFilter); pendingFilter=null; }
         String q=search==null?"":search.getText().toString().toLowerCase(Locale.ROOT).trim();
         shown.clear();
         for(File f:games){
             if(filter.equals("NES")&&isSnes(f)) continue;
             if(filter.equals("SNES")&&!isSnes(f)) continue;
-            if(filter.equals("★ Favoritos")&&!prefs.getBoolean("fav_"+f.getName(),false)) continue;
-            if(!q.isEmpty()&&!f.getName().toLowerCase(Locale.ROOT).contains(q)) continue;
+            if(filter.equals("★ Favoritos")&&!favNames.contains(f.getName())) continue;
+            if(!q.isEmpty()){ String ln=nameLower.get(f.getAbsolutePath());
+                if(ln==null||!ln.contains(q)) continue; }
             shown.add(f);
         }
         String[] names={"Todos","NES","SNES","★ Favoritos"};
@@ -295,7 +355,7 @@ public class MainActivity extends Activity {
         return new BaseAdapter(){
             public int getCount(){return shown.size();}
             public Object getItem(int i){return shown.get(i);}
-            public long getItemId(int i){return i;}
+            public long getItemId(int i){return shown.get(i).getAbsolutePath().hashCode();}
             public View getView(int i,View v,ViewGroup p){
                 File f=shown.get(i); Holder h;
                 if(v==null){ // crear una vez y reciclar al hacer scroll
@@ -315,10 +375,10 @@ public class MainActivity extends Activity {
                     h.meta=new TextView(MainActivity.this);
                     h.meta.setTextColor(Color.rgb(165,159,188)); h.meta.setTextSize(12); col.addView(h.meta);
                     h.play=new Button(MainActivity.this); h.play.setText("▶"); h.play.setAllCaps(false);
-                    h.play.setTextSize(15); h.play.setMinWidth(dp(44)); h.play.setMinHeight(dp(40));
+                    h.play.setTextSize(15); h.play.setMinWidth(dp(48)); h.play.setMinHeight(dp(48));
                     h.play.setPadding(0,0,0,0); h.play.setMaxLines(1); styleBtn(h.play,true);
                     h.row.addView(col,new LinearLayout.LayoutParams(0,-2,1));
-                    h.row.addView(h.play,new LinearLayout.LayoutParams(dp(44),dp(40)));
+                    h.row.addView(h.play,new LinearLayout.LayoutParams(dp(48),dp(48)));
                     h.row.setTag(h); v=h.row;
                 } else h=(Holder)v.getTag();
                 boolean fresh=f.getName().equals(highlightName);
@@ -327,9 +387,9 @@ public class MainActivity extends Activity {
                 h.bg.setColor(fresh?Color.rgb(52,48,80):Color.rgb(30,28,41));
                 h.bg.setStroke(dp(1),fresh?Color.rgb(158,148,214):Color.rgb(58,54,77));
                 h.row.setContentDescription(base(f)+", "+system(f));
-                h.img.setImageBitmap(cover(f));
+                h.img.setTag(f.getAbsolutePath()); bindCover(h.img,f);
                 h.img.setContentDescription("Carátula de "+base(f));
-                h.name.setText((prefs.getBoolean("fav_"+f.getName(),false)?"★ ":"")+base(f));
+                h.name.setText((favNames.contains(f.getName())?"★ ":"")+base(f));
                 String meta=metaCache.get(f.getAbsolutePath());
                 h.meta.setText((meta==null?system(f):meta)+(fresh?" · recién importada ✓":""));
                 h.play.setContentDescription("Jugar "+base(f));
@@ -338,34 +398,57 @@ public class MainActivity extends Activity {
             }
         };
     }
-    void collect(File d){
+    void collectInto(File d,List<File> out){
         File[] fs=d.listFiles(); if(fs==null)return;
-        for(File f:fs){ if(f.isDirectory()) collect(f);
+        for(File f:fs){ if(f.isDirectory()) collectInto(f,out);
             else { String n=f.getName().toLowerCase(Locale.ROOT);
-                for(String e:EXT) if(n.endsWith(e)){ games.add(f); break; } } }
+                for(String e:EXT) if(n.endsWith(e)){ out.add(f); break; } } }
     }
-    Bitmap cover(File f){
+    Bitmap placeholder(File f){
+        String key="gen|"+f.getAbsolutePath();
+        Bitmap cached=coverCache.get(key); if(cached!=null) return cached;
+        Bitmap b=Bitmap.createBitmap(168,216,Bitmap.Config.ARGB_8888);
+        Canvas cv=new Canvas(b);
+        cv.drawColor(isSnes(f)?Color.rgb(64,58,112):Color.rgb(104,58,72));
+        Paint p=new Paint(Paint.ANTI_ALIAS_FLAG); p.setColor(Color.WHITE);
+        p.setTextSize(36); p.setTypeface(Typeface.DEFAULT_BOLD); p.setTextAlign(Paint.Align.CENTER);
+        cv.drawText(system(f),84,62,p); p.setTextSize(24);
+        String t=base(f); if(t.length()>14)t=t.substring(0,14)+"…";
+        cv.drawText(t,84,125,p); p.setTextSize(34); cv.drawText("▶",84,182,p);
+        coverCache.put(key,b); return b;
+    }
+    Bitmap decodeCover(File f){
         File c=new File(getFilesDir(),"covers/"+base(f)+".png");
-        String key=f.getAbsolutePath()+"|"+c.lastModified();
-        Bitmap cached=coverCache.get(key); if(cached!=null)return cached;
-        Bitmap b=null;
-        if(c.isFile()){
-            BitmapFactory.Options o=new BitmapFactory.Options(); o.inJustDecodeBounds=true;
-            BitmapFactory.decodeFile(c.getAbsolutePath(),o);
-            int sample=1; while(o.outWidth/sample>224||o.outHeight/sample>288)sample*=2;
-            o.inJustDecodeBounds=false; o.inSampleSize=sample;
-            b=BitmapFactory.decodeFile(c.getAbsolutePath(),o);
-        }
-        if(b==null){ // carátula generada al tamaño que se ve (56x72dp), no 300x380
-            b=Bitmap.createBitmap(168,216,Bitmap.Config.ARGB_8888);
-            Canvas cv=new Canvas(b);
-            cv.drawColor(isSnes(f)?Color.rgb(64,58,112):Color.rgb(104,58,72));
-            Paint p=new Paint(Paint.ANTI_ALIAS_FLAG); p.setColor(Color.WHITE);
-            p.setTextSize(36); p.setTypeface(Typeface.DEFAULT_BOLD); p.setTextAlign(Paint.Align.CENTER);
-            cv.drawText(system(f),84,62,p); p.setTextSize(24);
-            String t=base(f); if(t.length()>14)t=t.substring(0,14)+"…";
-            cv.drawText(t,84,125,p); p.setTextSize(34); cv.drawText("▶",84,182,p);
-        }
+        if(!c.isFile()) return null;
+        BitmapFactory.Options o=new BitmapFactory.Options(); o.inJustDecodeBounds=true;
+        BitmapFactory.decodeFile(c.getAbsolutePath(),o);
+        int sample=1; while(o.outWidth/sample>224||o.outHeight/sample>288)sample*=2;
+        o.inJustDecodeBounds=false; o.inSampleSize=sample;
+        return BitmapFactory.decodeFile(c.getAbsolutePath(),o);
+    }
+    void bindCover(ImageView img,File f){ // scroll sin decodificar en el hilo principal
+        String path=f.getAbsolutePath();
+        Long stamp=coverStamp.get(path);
+        String key=path+"|"+(stamp==null?0L:stamp);
+        Bitmap cached=coverCache.get(key);
+        if(cached!=null){ img.setImageBitmap(cached); return; }
+        img.setImageBitmap(placeholder(f));
+        if(stamp==null||stamp==0L){ coverCache.put(key,placeholder(f)); return; }
+        if(!coverLoading.add(key)) return;
+        coverExec.execute(()->{
+            Bitmap b=decodeCover(f);
+            if(b!=null) coverCache.put(key,b);
+            coverLoading.remove(key);
+            if(b!=null) runOnUiThread(()->{
+                if(path.equals(img.getTag())) img.setImageBitmap(b); });
+        });
+    }
+    Bitmap cover(File f){ // sincrono solo para acceso directo (accion del usuario)
+        Long stamp=coverStamp.get(f.getAbsolutePath());
+        String key=f.getAbsolutePath()+"|"+(stamp==null?0L:stamp);
+        Bitmap cached=coverCache.get(key); if(cached!=null) return cached;
+        Bitmap b=decodeCover(f);
+        if(b==null) b=placeholder(f);
         coverCache.put(key,b); return b;
     }
     void play(File f){
@@ -383,7 +466,8 @@ public class MainActivity extends Activity {
                 "Exportar .sav","Borrar juego (conserva estados)","Créditos y licencias"},(d,w)->{
                 if(w==0)play(f);
                 else if(w==1){prefs.edit().putBoolean("fav_"+f.getName(),!fav).apply();
-                    if(!fav)Extras.unlock(this,"fav");refresh();}
+                    if(fav)favNames.remove(f.getName()); else favNames.add(f.getName());
+                    if(!fav)Extras.unlock(this,"fav");applyFilter();}
                 else if(w==2){coverTarget=f;pick(REQ_COVER,false);}
                 else if(w==3)Extras.onlineCover(this,f,this::refresh);
                 else if(w==4){coverTarget=f;pick(REQ_PATCH,false);}
@@ -429,7 +513,7 @@ public class MainActivity extends Activity {
     }
     String appVersion(){
         try{ return getPackageManager().getPackageInfo(getPackageName(),0).versionName; }
-        catch(Exception e){ return "1.5.1"; }
+        catch(Exception e){ return "1.5.2"; }
     }
     void credits(){
         new AlertDialog.Builder(this).setTitle("Créditos")
@@ -491,15 +575,25 @@ public class MainActivity extends Activity {
                 }).show();
         }
     }
+    EditText field(String hint){
+        EditText e=new EditText(this); e.setMinHeight(dp(52));
+        e.setPadding(dp(14),dp(12),dp(14),dp(12));
+        e.setTextColor(Color.WHITE); e.setHintTextColor(Color.rgb(140,134,165));
+        e.setTextSize(15); e.setHint(hint); e.setSingleLine(true);
+        e.setBackground(roundBg(Color.rgb(35,32,46),Color.rgb(58,54,77)));
+        LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);
+        lp.setMargins(0,dp(4),0,dp(4)); e.setLayoutParams(lp); return e;
+    }
     void webdavConfig(){
         LinearLayout col=new LinearLayout(this); col.setOrientation(LinearLayout.VERTICAL);
-        EditText url=new EditText(this); url.setMinHeight(dp(46)); url.setPadding(dp(12),dp(12),dp(12),dp(12));
-        url.setHint("https://servidor/remote.php/dav/files/usuario/orange.zip");
+        col.setPadding(dp(20),dp(8),dp(20),dp(4));
+        EditText url=field("https://servidor/remote.php/dav/files/usuario/orange.zip");
         url.setText(prefs.getString("dav_url","")); col.addView(url);
-        EditText user=new EditText(this); user.setMinHeight(dp(46)); user.setPadding(dp(12),dp(12),dp(12),dp(12)); user.setHint("Usuario");
+        EditText user=field("Usuario");
         user.setText(prefs.getString("dav_user","")); col.addView(user);
-        EditText pass=new EditText(this); pass.setMinHeight(dp(46)); pass.setPadding(dp(12),dp(12),dp(12),dp(12)); pass.setHint("Contraseña (solo en tu teléfono)");
-        pass.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD); col.addView(pass);
+        EditText pass=field("Contraseña (solo en tu teléfono)");
+        pass.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        col.addView(pass);
         new AlertDialog.Builder(this).setTitle("WebDAV").setView(col)
             .setPositiveButton("Guardar",(d,w)->prefs.edit()
                 .putString("dav_url",url.getText().toString().trim())
@@ -575,11 +669,13 @@ public class MainActivity extends Activity {
         if(lastImported.isEmpty()){ refresh(); return; }
         filter="Todos"; highlightName=lastImported.get(0);
         if(search!=null&&search.getText().length()>0) search.setText("");
-        refresh();
+        if(pendingFilter!=null){ ui.removeCallbacks(pendingFilter); pendingFilter=null; }
         int extra=lastImported.size()-1;
-        status.setText("✓ Importada y visible: "+base(new File(highlightName))
-            +(extra>0?" (+"+extra+" más)":"")+" · toca para jugar");
-        scrollToHighlight();
+        refresh(()->{
+            status.setText("✓ Importada y visible: "+base(new File(highlightName))
+                +(extra>0?" (+"+extra+" más)":"")+" · toca para jugar");
+            scrollToHighlight();
+        });
     }
     void scrollToHighlight(){
         if(list==null||highlightName==null)return;
@@ -777,5 +873,9 @@ public class MainActivity extends Activity {
         return n;
     }
     @Override protected void onResume(){ super.onResume();
-        if(list!=null){ refresh(); scrollToHighlight(); } }
+        if(firstResume){ firstResume=false; return; } // onCreate ya carga la biblioteca
+        if(list!=null) refresh(this::scrollToHighlight); }
+    @Override protected void onDestroy(){
+        if(pendingFilter!=null) ui.removeCallbacks(pendingFilter);
+        coverExec.shutdownNow(); super.onDestroy(); }
 }

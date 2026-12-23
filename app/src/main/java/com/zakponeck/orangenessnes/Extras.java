@@ -5,6 +5,7 @@ import android.content.*;
 import android.content.pm.ShortcutInfo;
 import android.content.pm.ShortcutManager;
 import android.graphics.*;
+import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.Icon;
 import android.net.Uri;
 import android.os.Build;
@@ -82,14 +83,27 @@ final class Extras {
             .setPositiveButton("OK",null)
             .setNeutralButton("RetroAchievements…",(d,w)->raConfig(a)).show();
     }
+    static void styleField(Activity a,EditText e){
+        int dp=Math.round(a.getResources().getDisplayMetrics().density);
+        e.setMinHeight(52*dp); e.setPadding(14*dp,12*dp,14*dp,12*dp);
+        e.setTextColor(Color.WHITE); e.setHintTextColor(Color.rgb(140,134,165));
+        e.setTextSize(15); e.setSingleLine(true);
+        GradientDrawable g=new GradientDrawable(); g.setColor(Color.rgb(35,32,46));
+        g.setCornerRadius(14*dp); g.setStroke(dp,Color.rgb(58,54,77));
+        e.setBackground(g);
+        LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);
+        lp.setMargins(0,4*dp,0,4*dp); e.setLayoutParams(lp);
+    }
     static void raConfig(Activity a){
         SharedPreferences p=a.getSharedPreferences("orange",Context.MODE_PRIVATE);
         LinearLayout col=new LinearLayout(a); col.setOrientation(LinearLayout.VERTICAL);
         int dp52=Math.round(52*a.getResources().getDisplayMetrics().density);
-        EditText user=new EditText(a); user.setMinHeight(dp52); user.setHint("Usuario RetroAchievements");
-        user.setText(p.getString("ra_user","")); col.addView(user);
-        EditText key=new EditText(a); key.setMinHeight(dp52); key.setHint("API key (solo en tu teléfono)");
-        key.setInputType(129); col.addView(key);
+        int dp=Math.round(a.getResources().getDisplayMetrics().density);
+        col.setPadding(20*dp,8*dp,20*dp,4*dp);
+        EditText user=new EditText(a); user.setHint("Usuario RetroAchievements");
+        styleField(a,user); user.setText(p.getString("ra_user","")); col.addView(user);
+        EditText key=new EditText(a); key.setHint("API key (solo en tu teléfono)");
+        styleField(a,key); key.setInputType(129); col.addView(key);
         CheckBox hardcore=new CheckBox(a); hardcore.setText("Modo hardcore (preferencia)");
         hardcore.setMinHeight(dp52); hardcore.setChecked(p.getBoolean("ra_hardcore",false));
         col.addView(hardcore);
@@ -151,7 +165,7 @@ final class Extras {
         File f=notesFile(a,rom); String cur="";
         try{ if(f.isFile())cur=new String(readAll(new FileInputStream(f)),StandardCharsets.UTF_8); }
         catch(Exception ignored){}
-        EditText e=new EditText(a); e.setPadding(24,24,24,24);
+        EditText e=new EditText(a); styleField(a,e); e.setSingleLine(false);
         e.setHint("Notas y guía offline. Checklist: [ ] pendiente, [x] hecho");
         e.setText(cur); e.setMinLines(8); e.setGravity(android.view.Gravity.TOP);
         new AlertDialog.Builder(a).setTitle("📝 "+MainActivity.base(rom)).setView(e)
