@@ -10,6 +10,10 @@ public class Native {
     public static native int drainAudio(short[] out);
     public static native void setButton(int id, boolean pressed);
     public static native void setButtonPort(int port, int id, boolean pressed);
+    public static native void setController(int port, int device);
+    public static native void setPointer(int x, int y, boolean pressed);
+    public static native void setLightgun(int x, int y, boolean trigger, boolean cursor, boolean turbo, boolean pause);
+    public static native byte[] getSystemRam();
     public static native void reset();
     public static native byte[] serialize();
     public static native boolean unserialize(byte[] data);

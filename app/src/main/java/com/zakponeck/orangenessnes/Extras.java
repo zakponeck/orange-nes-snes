@@ -29,6 +29,8 @@ final class Extras {
         {"patch","🩹 Parcheado","Crea una ROM parcheada IPS/UPS/BPS"},
         {"fav","★ Favorito","Marca un favorito"},
         {"streak3","🔥 Racha 3 días","Juega 3 días distintos"},
+        {"peripheral","🎯 Periférico","Usa multitap/Four Score, Zapper o Super Scope"},
+        {"pack","💿 Pack","Importa MSU-1 o un HD pack"},
     };
     static void unlock(Activity a,String id){
         SharedPreferences p=a.getSharedPreferences("orange",Context.MODE_PRIVATE);
@@ -88,11 +90,14 @@ final class Extras {
         user.setText(p.getString("ra_user","")); col.addView(user);
         EditText key=new EditText(a); key.setMinHeight(dp52); key.setHint("API key (solo en tu teléfono)");
         key.setInputType(129); col.addView(key);
+        CheckBox hardcore=new CheckBox(a); hardcore.setText("Modo hardcore (preferencia)");
+        hardcore.setMinHeight(dp52); hardcore.setChecked(p.getBoolean("ra_hardcore",false));
+        col.addView(hardcore);
         new AlertDialog.Builder(a).setTitle("RetroAchievements (perfil)").setView(col)
             .setMessage("Consulta puntos y logros recientes. El desbloqueo dentro del juego no está en estos núcleos libretro.")
             .setPositiveButton("Consultar",(d,w)->{
                 String u=user.getText().toString().trim(), k=key.getText().toString().trim();
-                p.edit().putString("ra_user",u).putString("ra_key",k).apply();
+                p.edit().putString("ra_user",u).putString("ra_key",k).putBoolean("ra_hardcore",hardcore.isChecked()).apply();
                 new Thread(()->{
                     try{
                         String url="https://retroachievements.org/API/API_GetUserSummary.php?z="+
@@ -109,6 +114,23 @@ final class Extras {
                         Toast.makeText(a,"RetroAchievements falló: "+e.getMessage(),Toast.LENGTH_LONG).show()); }
                 }).start();
             }).setNegativeButton("Cancelar",null).show();
+    }
+    static void raPanel(Activity a,File rom){
+        SharedPreferences p=a.getSharedPreferences("orange",Context.MODE_PRIVATE);
+        String user=p.getString("ra_user",""), sum=p.getString("ra_summary","");
+        boolean hardcore=p.getBoolean("ra_hardcore",false);
+        String msg=(user.isEmpty()?"Sin cuenta vinculada todavía.":"Cuenta: "+user)
+            +(sum.isEmpty()?"":"\n"+sum)
+            +"\nModo hardcore: "+(hardcore?"activado":"desactivado")
+            +"\n\nJuego: "+MainActivity.base(rom)+" ("+MainActivity.system(rom)+")"
+            +"\n\nHonesto: estos núcleos libretro no integran rcheevos, así que Orange "
+            +"consulta tu perfil/puntos y guarda tu preferencia hardcore, pero no "
+            +"desbloquea logros en el servidor de RetroAchievements dentro del juego.";
+        new AlertDialog.Builder(a).setTitle("🏅 RetroAchievements").setMessage(msg)
+            .setPositiveButton(user.isEmpty()?"Vincular cuenta":"Consultar perfil",(d,w)->raConfig(a))
+            .setNeutralButton(hardcore?"Quitar hardcore":"Activar hardcore",(d,w)->{
+                p.edit().putBoolean("ra_hardcore",!hardcore).apply(); raPanel(a,rom); })
+            .setNegativeButton("Cerrar",null).show();
     }
     static String field(String json,String name){
         int i=json.indexOf("\""+name+"\""); if(i<0)return "?";

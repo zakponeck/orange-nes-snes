@@ -22,7 +22,7 @@ import java.util.*;
 import java.util.zip.*;
 
 public class MainActivity extends Activity {
-    static final int REQ_IMPORT=1, REQ_SCAN=2, REQ_COVER=3, REQ_EXPORT=4, REQ_IMPORT_ZIP=5, REQ_PATCH=6;
+    static final int REQ_IMPORT=1, REQ_SCAN=2, REQ_COVER=3, REQ_EXPORT=4, REQ_IMPORT_ZIP=5, REQ_PATCH=6, REQ_MSU=7, REQ_HDPACK=8;
     static final String[] EXT={".nes",".fds",".unf",".unif",".sfc",".smc",".fig",".swc",".bs"};
     List<File> games=new ArrayList<>(), shown=new ArrayList<>();
     String filter="Todos"; File coverTarget;
@@ -202,6 +202,8 @@ public class MainActivity extends Activity {
         drawer.addView(drawerItem("☁  Sync y respaldo",this::syncDialog));
         drawer.addView(drawerItem("📊  Estadísticas",()->Extras.showStats(this,games)));
         drawer.addView(drawerItem("🏅  Logros",()->Extras.showAchievements(this)));
+        drawer.addView(drawerItem("🎯  Periféricos y packs",this::peripheralsInfo));
+        drawer.addView(drawerItem("🏆  RetroAchievements",()->Extras.raConfig(this)));
         drawer.addView(drawerItem("⚙  Ajustes y créditos",this::settings));
         View spacer=new View(this);
         drawer.addView(spacer,new LinearLayout.LayoutParams(-1,0,1));
@@ -311,6 +313,7 @@ public class MainActivity extends Activity {
                 int states=0; File sd=new File(getFilesDir(),"states/"+base(f));
                 if(sd.isDirectory()&&sd.list()!=null) for(String s:sd.list()) if(s.endsWith(".state")) states++;
                 h.meta.setText(system(f)+" · "+(f.length()/1024)+" KB · estados "+states+"/10 · "+mins+" min"
+                    +(hasMsu(f)?" · 💿 MSU-1":"")+(hasHdPack(f)?" · 🖼 HD":"")
                     +(fresh?" · recién importada ✓":""));
                 h.play.setContentDescription("Jugar "+base(f));
                 h.play.setOnClickListener(x->play(f));
@@ -358,6 +361,7 @@ public class MainActivity extends Activity {
         new AlertDialog.Builder(this).setTitle(base(f))
             .setItems(new String[]{"▶ Jugar",fav?"Quitar favorito":"★ Favorito","🖼 Poner carátula",
                 "🌐 Carátula online (solo si la pides)","🩹 Aplicar parche IPS/UPS/BPS",
+                isSnes(f)?"💿 Importar MSU-1 (.msu/.pcm)":"🖼 Importar HD pack ZIP",
                 "📝 Notas y guía offline","📌 Acceso directo en inicio",
                 "Exportar .sav","Borrar juego (conserva estados)","Créditos y licencias"},(d,w)->{
                 if(w==0)play(f);
@@ -366,20 +370,43 @@ public class MainActivity extends Activity {
                 else if(w==2){coverTarget=f;pick(REQ_COVER,false);}
                 else if(w==3)Extras.onlineCover(this,f,this::refresh);
                 else if(w==4){coverTarget=f;pick(REQ_PATCH,false);}
-                else if(w==5)Extras.notes(this,f);
-                else if(w==6)Extras.shortcut(this,f,cover(f));
-                else if(w==7)exportSav(f);
-                else if(w==8)confirmDelete(f);
+                else if(w==5){coverTarget=f;pick(isSnes(f)?REQ_MSU:REQ_HDPACK,isSnes(f));}
+                else if(w==6)Extras.notes(this,f);
+                else if(w==7)Extras.shortcut(this,f,cover(f));
+                else if(w==8)exportSav(f);
+                else if(w==9)confirmDelete(f);
                 else credits();
             }).show();
     }
+    void peripheralsInfo(){
+        new AlertDialog.Builder(this).setTitle("🎯 Periféricos y packs")
+            .setMessage("En el juego: ☰ → Periférico.\n\n"
+            +"👥 Multitap (SNES) / Four Score (NES): hasta 4 jugadores con mandos "
+            +"Bluetooth/USB; cada mando nuevo se asigna P1, P2, P3, P4.\n\n"
+            +"🎯 Zapper (NES) y Super Scope (SNES): toca la imagen para apuntar y "
+            +"disparar; en Super Scope un segundo dedo es el botón cursor.\n\n"
+            +"💿 MSU-1 (SNES): importa el .msu y sus .pcm (mantén pulsado el juego "
+            +"o impórtalos junto a la ROM/ZIP); deben compartir nombre base.\n\n"
+            +"🖼 HD packs (NES): mantén pulsado el juego → Importar HD pack ZIP "
+            +"(debe contener hires.txt). Se aplica al abrir el juego.\n\n"
+            +"🎨 Skins y shaders: en el juego, ☰ → Skin / Shader.")
+            .setPositiveButton("OK",null).show();
+    }
+    boolean hasMsu(File f){
+        return isSnes(f)&&new File(f.getParentFile(),base(f)+".msu").isFile();
+    }
+    boolean hasHdPack(File f){
+        return !isSnes(f)&&new File(getFilesDir(),"system/HdPacks/"+base(f)+"/hires.txt").isFile();
+    }
     void settings(){
         new AlertDialog.Builder(this).setTitle("⚙ Ajustes")
-            .setMessage("Orange NES+SNES v1.4.1\nCréditos: zakponeck\nvargvikernes05@gmail.com\n\n"+
+            .setMessage("Orange NES+SNES v1.5.0\nCréditos: zakponeck\nvargvikernes05@gmail.com\n\n"+
             "NES: FCEUmm (libretro), GPL-2.0.\nSNES: bsnes-mercury (libretro), GPL-3.0.\n"+
             "Puente libretro propio. Licencias completas dentro del APK (assets).\n\n"+
             "APK universal: arm64-v8a, armeabi-v7a, x86_64 y x86. Android 7+.\n"+
-            "Controles: en el juego, botón ☰ → Editar controles (mover, pellizcar, tamaño y opacidad).\n\n"+
+            "Controles: en el juego, botón ☰ → Editar controles (mover, pellizcar, tamaño y opacidad).\n"+
+            "Periféricos: ☰ → Periférico (multitap/Four Score 4P, Zapper, Super Scope). "+
+            "MSU-1 y HD packs desde el menú del juego en la biblioteca.\n\n"+
             "No incluye juegos, ROMs ni BIOS. Usa solo copias de tus propios cartuchos.")
             .setPositiveButton("OK",null).show();
     }
@@ -559,6 +586,12 @@ public class MainActivity extends Activity {
                 }
                 toast("Exportado ✓"); return;
             }
+            if(req==REQ_HDPACK){
+                List<Uri> one=new ArrayList<>();
+                if(data.getData()!=null)one.add(data.getData());
+                for(Uri u:one)importHdPack(u);
+                refresh(); return;
+            }
             if(req==REQ_IMPORT||req==REQ_PATCH) lastImported.clear();
             List<Uri> uris=new ArrayList<>();
             if(data.getClipData()!=null)
@@ -594,11 +627,13 @@ public class MainActivity extends Activity {
                 while((e=z.getNextEntry())!=null){
                     String en=new File(e.getName()).getName();
                     if(isRom(en)){ saveRom(en,z); n++; }
+                    else if(isMsuFile(en)){ saveMsuFile(en,z); n++; }
                     else if(isImage(en)) saveCover(en,z);
                 }
                 return n;
             }
             if(isRom(name)){ saveRom(name,in); return 1; }
+            if(isMsuFile(name)){ saveMsuFile(name,in); return 1; }
             if(isImage(name)){ saveCover(name,in); return 1; }
         }
         return 0;
@@ -607,6 +642,55 @@ public class MainActivity extends Activity {
         for(String e:EXT) if(n.endsWith(e))return true; return false; }
     boolean isImage(String n){ n=n.toLowerCase(Locale.ROOT);
         return n.endsWith(".png")||n.endsWith(".jpg")||n.endsWith(".jpeg")||n.endsWith(".webp"); }
+    boolean isMsuFile(String n){ n=n.toLowerCase(Locale.ROOT);
+        return n.endsWith(".msu")||n.endsWith(".pcm"); }
+    void saveMsuFile(String name,InputStream in) throws IOException {
+        File dir=new File(romsDir(),"snes"); dir.mkdirs();
+        try(OutputStream o=new FileOutputStream(new File(dir,safe(name)))){copy(in,o);}
+        Extras.unlock(this,"pack");
+    }
+    void importHdPack(Uri u) throws IOException {
+        if(coverTarget==null)return;
+        File tmp=new File(getCacheDir(),"hdpack-tmp"); deleteTree(tmp); tmp.mkdirs();
+        try(InputStream in=getContentResolver().openInputStream(u)){
+            ZipInputStream z=new ZipInputStream(in); ZipEntry e;
+            while((e=z.getNextEntry())!=null){
+                String name=e.getName().replace('\\','/');
+                if(name.contains(".."))continue;
+                File out=new File(tmp,name);
+                if(e.isDirectory()){out.mkdirs();continue;}
+                out.getParentFile().mkdirs();
+                try(OutputStream o=new FileOutputStream(out)){copy(z,o);}
+            }
+        }
+        File hires=findFile(tmp,"hires.txt",0);
+        if(hires==null){toast("HD pack inválido: falta hires.txt");deleteTree(tmp);return;}
+        File dest=new File(getFilesDir(),"system/HdPacks/"+base(coverTarget));
+        deleteTree(dest); dest.mkdirs();
+        copyTree(hires.getParentFile(),dest);
+        deleteTree(tmp); Extras.unlock(this,"pack");
+        toast("HD pack importado ✓ para "+base(coverTarget));
+        coverTarget=null;
+    }
+    File findFile(File d,String name,int depth){
+        if(depth>4||d==null)return null;
+        File[] fs=d.listFiles(); if(fs==null)return null;
+        for(File f:fs)if(f.isFile()&&f.getName().equalsIgnoreCase(name))return f;
+        for(File f:fs)if(f.isDirectory()){File r=findFile(f,name,depth+1);if(r!=null)return r;}
+        return null;
+    }
+    void copyTree(File src,File dst) throws IOException {
+        File[] fs=src.listFiles(); if(fs==null)return;
+        for(File f:fs){ File out=new File(dst,f.getName());
+            if(f.isDirectory()){out.mkdirs();copyTree(f,out);}
+            else try(InputStream in=new FileInputStream(f);
+                     OutputStream o=new FileOutputStream(out)){copy(in,o);} }
+    }
+    void deleteTree(File f){
+        if(f==null||!f.exists())return;
+        File[] fs=f.listFiles(); if(fs!=null)for(File c:fs)deleteTree(c);
+        f.delete();
+    }
     void saveRom(String name,InputStream in) throws IOException {
         File dir=new File(romsDir(),isSnes(new File(name))?"snes":"nes"); dir.mkdirs();
         File out=new File(dir,safe(name));
@@ -663,7 +747,7 @@ public class MainActivity extends Activity {
             while(c.moveToNext()){
                 String id=c.getString(0), name=c.getString(1), mime=c.getString(2);
                 if(DocumentsContract.Document.MIME_TYPE_DIR.equals(mime)) n+=scanDoc(tree,id,depth+1);
-                else if(name!=null&&(isRom(name)||name.toLowerCase(Locale.ROOT).endsWith(".zip")||isImage(name))){
+                else if(name!=null&&(isRom(name)||isMsuFile(name)||name.toLowerCase(Locale.ROOT).endsWith(".zip")||isImage(name))){
                     Uri doc=DocumentsContract.buildDocumentUriUsingTree(tree,id);
                     try{ n+=importUri(doc); }catch(Exception ignored){}
                 }

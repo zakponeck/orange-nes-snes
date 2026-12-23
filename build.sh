@@ -19,12 +19,15 @@ cp "$WORK/fceumm/Copying" app/src/main/assets/LICENSE-FCEUmm.txt
 rm -rf "$WORK/apk"; mkdir -p "$WORK/apk/lib"
 for ABI in $ABIS; do
   echo "=== NES FCEUmm $ABI ==="
-  (cd "$WORK/fceumm/jni" && "$ANDROID_NDK_HOME/ndk-build" -j"$(nproc)" \
+  (cd "$WORK/fceumm/jni" && "$ANDROID_NDK_HOME/ndk-build" -j"$(nproc)" HAVE_HDPACK=1 \
      APP_ABI="$ABI" APP_PLATFORM=android-24 APP_OPTIM=release NDK_PROJECT_PATH=. \
      APP_BUILD_SCRIPT=./Android.mk NDK_APPLICATION_MK=./Application.mk)
   mkdir -p "$WORK/apk/lib/$ABI"
   cp "$(find "$WORK/fceumm/jni/libs/$ABI" -name '*.so' | head -1)" "$WORK/apk/lib/$ABI/libfceumm.so"
 
+  # Parche Orange: bsnes-mercury libretro cortaba id>11 y el multitap
+  # (jugadores 3/4, ids 12..47) nunca recibía botones.
+  sed -i 's/if(id > 11) return 0;/if(id > 47) return 0;/' "$WORK/bsnes/target-libretro/libretro.cpp"
   echo "=== SNES bsnes-mercury $ABI ==="
   (cd "$WORK/bsnes/target-libretro/jni" && "$ANDROID_NDK_HOME/ndk-build" -j"$(nproc)" \
      APP_ABI="$ABI" APP_PLATFORM=android-24 APP_OPTIM=release NDK_PROJECT_PATH=. \

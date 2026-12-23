@@ -45,6 +45,19 @@ Créditos también en la app: barra lateral **☰** → **⚙ Ajustes y crédito
   biblioteca con sus portadas. La barra empuja la biblioteca al abrirse, así
   no tapa las portadas, y se cierra al elegir una opción/filtro, al buscar,
   deslizando, tocando fuera o con Atrás.
+- **v1.5.0 (periféricos y packs):** **multitap SNES / Four Score NES** hasta
+  4 jugadores con mandos Bluetooth/USB (asignación P1–P4 por orden de conexión,
+  stick/hat incluidos; parche propio al puente bsnes que cortaba los ids del
+  multitap), **Zapper NES** y **Super Scope SNES** táctiles (toca la imagen
+  para apuntar/disparar, mira en pantalla, segundo dedo = cursor en Scope),
+  **MSU-1 SNES** (importa `.msu`/`.pcm` junto a la ROM, también en ZIP o
+  escaneo; insignia 💿 en biblioteca), **HD packs NES** (FCEUmm compilado con
+  `HAVE_HDPACK=1`; importa el ZIP con `hires.txt` desde el menú del juego,
+  insignia 🖼), **RetroAchievements** en el juego (perfil/puntos y preferencia
+  hardcore; sin desbloqueo en servidor porque los núcleos no integran
+  rcheevos), 5 skins nuevas (Cristal naranja, Carbono, Océano, Sakura, AMOLED)
+  y barra lateral con **Periféricos y packs** y **RetroAchievements**.
+  Periférico por juego en ☰ → Periférico.
 - APK universal: arm64-v8a, armeabi-v7a, x86_64 y x86. Android 7+.
 - **GitHub Actions:** workflow activo en `.github/workflows/build.yml`;
   compila el APK firmado en cada push a `main` y lo sube como artefacto.

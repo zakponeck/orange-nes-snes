@@ -23,12 +23,16 @@ public class EmulatorActivity extends Activity {
     final Deque<byte[]> rewind=new ArrayDeque<>();
     int frameCount; AudioTrack audio; Thread gameThread;
     int volume=100, skin=0, shader=0; // por juego: volumen 0-100, skin, shader
-    static final String[] SKINS={"Clásica","Naranja","Neón","Retro","Monocromo"};
+    static final String[] SKINS={"Clásica","Naranja","Neón","Retro","Monocromo","Cristal naranja","Carbono","Océano","Sakura","AMOLED"};
     static final String[] SHADERS={"Sin shader","CRT","LCD","Scanlines","Saturado","Viñeta"};
     // multijugador WiFi: 0=local, 1=anfitrión (P1), 2=invitado (P2)
     volatile int mpMode=0; volatile InetAddress mpPeer; DatagramSocket mpSock;
     final boolean[] localBtn=new boolean[16]; volatile int remoteMask=0;
     final Map<Integer,byte[]> stateChunks=new TreeMap<>(); volatile int stateTotal=0;
+    // Periféricos por juego: 0=normal 2P, 1=multitap/Four Score 4P, 2=Zapper (NES) / Super Scope (SNES)
+    int peripheral=0; boolean gunTurbo=false, gunPause=false;
+    float aimX=.5f, aimY=.5f; boolean aiming=false, aimCursor=false;
+    final Map<Integer,Integer> padPorts=new HashMap<>(); // mando físico -> jugador 0..3
     // MP4
     volatile boolean recording=false; final List<Bitmap> recFrames=new ArrayList<>();
     static final Object LOCK=new Object();
@@ -90,11 +94,57 @@ public class EmulatorActivity extends Activity {
         synchronized(LOCK){
             if(!Native.loadCore(lib,sys.getAbsolutePath(),save.getAbsolutePath()))return false;
             if(!Native.loadGame(rom.getAbsolutePath()))return false;
+            peripheral=prefs.getInt("peripheral_"+rom.getName(),0);
+            applyPeripheral();
             File sav=new File(save,MainActivity.base(rom)+".sav");
             if(sav.isFile()) try{ Native.setSaveRam(readAll(sav)); }catch(Exception ignored){}
             applyCheats();
         }
         return true;
+    }
+    String peripheralName(){
+        if(peripheral==1)return snes?"Multitap 4 jugadores":"Four Score 4 jugadores";
+        if(peripheral==2)return snes?"Super Scope táctil":"Zapper táctil";
+        return "Normal 2 jugadores";
+    }
+    void applyPeripheral(){
+        // IDs libretro: joypad=1, gamepad NES=513, Zapper=258, multitap SNES=257, Super Scope=260
+        if(snes){
+            Native.setController(0,1);
+            Native.setController(1,peripheral==1?257:peripheral==2?260:1);
+        }else{
+            Native.setController(0,513);
+            Native.setController(1,peripheral==2?258:513);
+            Native.setController(2,peripheral==1?513:0);
+            Native.setController(3,peripheral==1?513:0);
+        }
+        if(peripheral!=0)Extras.unlock(this,"peripheral");
+    }
+    void pickPeripheral(){
+        String[] opts={"🎮 Normal · 2 jugadores",
+            snes?"👥 Multitap · hasta 4 mandos":"👥 Four Score · hasta 4 mandos",
+            snes?"🎯 Super Scope · toca la pantalla para apuntar/disparar":"🎯 Zapper · toca la pantalla para apuntar/disparar"};
+        new AlertDialog.Builder(this).setTitle("Periférico · "+(snes?"SNES":"NES"))
+            .setSingleChoiceItems(opts,peripheral,(d,w)->{
+                peripheral=w; prefs.edit().putInt("peripheral_"+rom.getName(),w).apply();
+                synchronized(LOCK){applyPeripheral();Native.reset();}
+                d.dismiss();
+                toast(peripheralName()+" ✓"+(w==1?" · conecta mandos Bluetooth/USB":w==2?" · toca la imagen; 2º dedo = cursor (Scope)":""));
+            }).show();
+    }
+    String packStatus(){
+        if(snes){
+            File dir=rom.getParentFile(); int pcm=0; boolean msu=false;
+            File[] fs=dir==null?null:dir.listFiles();
+            if(fs!=null)for(File f:fs){String n=f.getName().toLowerCase(Locale.ROOT);
+                if(n.equals((MainActivity.base(rom)+".msu").toLowerCase(Locale.ROOT)))msu=true;
+                if(n.endsWith(".pcm"))pcm++;}
+            return msu?"MSU-1 detectado ✓ · "+pcm+" pistas .pcm junto a la ROM"
+                :"Sin MSU-1: importa el .msu y sus .pcm con el mismo nombre base que la ROM (biblioteca → mantén pulsado el juego).";
+        }
+        File hires=new File(getFilesDir(),"system/HdPacks/"+MainActivity.base(rom)+"/hires.txt");
+        return hires.isFile()?"HD pack detectado ✓ (hires.txt) · se aplica al abrir el juego"
+            :"Sin HD pack: impórtalo desde la biblioteca (mantén pulsado el juego → Importar HD pack ZIP).";
     }
     void buildPad(){
         for(PadView old:pad.values()) root.removeView(old); pad.clear();
@@ -166,6 +216,11 @@ public class EmulatorActivity extends Activity {
             if(skin==2)return c==RED?0xFFFF2E88:c==YELLOW?0xFF00E5FF:c==BLUE?0xFF7C4DFF:c==GREEN?0xFF00FF9D:0xFF00E5FF;
             if(skin==3)return c==GREY?0xFFC9A86A:0xFFB5522A;
             if(skin==4)return 0xFFDDDDDD;
+            if(skin==5)return ORANGE;
+            if(skin==6)return 0xFF9AA3B2;
+            if(skin==7)return c==RED?0xFF38BDF8:c==YELLOW?0xFF22D3EE:c==BLUE?0xFF2563EB:c==GREEN?0xFF2DD4BF:0xFF7DD3FC;
+            if(skin==8)return c==RED?0xFFF472B6:c==YELLOW?0xFFFBCFE8:c==BLUE?0xFFC084FC:c==GREEN?0xFFF9A8D4:0xFFF5D0FE;
+            if(skin==9)return 0xFFFFFFFF;
             return c;
         }
         int withAlpha(int color,int a){ return Color.argb(a,Color.red(color),Color.green(color),Color.blue(color)); }
@@ -293,7 +348,7 @@ public class EmulatorActivity extends Activity {
         for(int i=0;i<16;i++)Native.setButtonPort(port,i,((mask>>i)&1)!=0);
     }
     void applySkinBg(){
-        int[] bg={Color.BLACK,Color.rgb(26,14,4),Color.rgb(4,6,26),Color.rgb(24,18,10),Color.rgb(16,16,16)};
+        int[] bg={Color.BLACK,Color.rgb(26,14,4),Color.rgb(4,6,26),Color.rgb(24,18,10),Color.rgb(16,16,16),Color.rgb(32,16,4),Color.rgb(10,11,14),Color.rgb(2,18,32),Color.rgb(34,12,24),Color.BLACK};
         if(root!=null)root.setBackgroundColor(bg[Math.max(0,Math.min(skin,bg.length-1))]);
     }
     void savePad(Def d,float[] t){ prefs.edit()
@@ -346,7 +401,7 @@ public class EmulatorActivity extends Activity {
         }).start();
     }
     class GameView extends View{
-        final ByteBuffer buf=ByteBuffer.allocateDirect(512*512*2).order(ByteOrder.nativeOrder());
+        final ByteBuffer buf=ByteBuffer.allocateDirect(2048*2048*2).order(ByteOrder.nativeOrder());
         final Paint framePaint=new Paint(); // reutilizado: sin asignaciones por fotograma
         final RectF dest=new RectF();
         final ColorMatrixColorFilter satFilter; // creado una vez, no por fotograma
@@ -366,12 +421,49 @@ public class EmulatorActivity extends Activity {
             if(shader==4)p.setColorFilter(satFilter);
             dest.set(x,y,x+dw,y+dh);
             cv.drawBitmap(bmp,null,dest,p);
+            if(peripheral==2){ // mira Zapper / Super Scope
+                Paint cp=new Paint(Paint.ANTI_ALIAS_FLAG);
+                cp.setColor(aiming?Color.YELLOW:Color.argb(200,255,255,255));
+                cp.setStyle(Paint.Style.STROKE); cp.setStrokeWidth(dp(2));
+                float cx=x+aimX*dw, cy=y+aimY*dh, r=dp(16);
+                cv.drawCircle(cx,cy,r,cp);
+                cv.drawLine(cx-r-dp(6),cy,cx-r+dp(4),cy,cp);
+                cv.drawLine(cx+r-dp(4),cy,cx+r+dp(6),cy,cp);
+                cv.drawLine(cx,cy-r-dp(6),cx,cy-r+dp(4),cp);
+                cv.drawLine(cx,cy+r-dp(4),cx,cy+r+dp(6),cp);
+                cp.setStyle(Paint.Style.FILL); cv.drawCircle(cx,cy,dp(2.5f),cp);
+            }
             drawShader(cv,x,y,dw,dh);
             if(recording&&(frameCount%4==0)&&recFrames.size()<150){
                 try{recFrames.add(bmp.copy(Bitmap.Config.ARGB_8888,false));}catch(Exception ignored){}
                 if(recFrames.size()>=150)stopRecording();
             }
         }
+        @Override public boolean onTouchEvent(MotionEvent ev){
+            if(peripheral!=2)return false;
+            int act=ev.getActionMasked();
+            if(act==MotionEvent.ACTION_DOWN||act==MotionEvent.ACTION_MOVE
+                    ||act==MotionEvent.ACTION_POINTER_DOWN||act==MotionEvent.ACTION_POINTER_UP){
+                float x=ev.getX(0),y=ev.getY(0);
+                if(dest.width()>0&&dest.height()>0){
+                    aimX=Math.max(0,Math.min(1,(x-dest.left)/dest.width()));
+                    aimY=Math.max(0,Math.min(1,(y-dest.top)/dest.height()));
+                }
+                aiming=true; aimCursor=ev.getPointerCount()>1;
+                pushAim(true);
+                return true;
+            }
+            if(act==MotionEvent.ACTION_UP||act==MotionEvent.ACTION_CANCEL){
+                aiming=false; aimCursor=false; pushAim(false); return true;
+            }
+            return true;
+        }
+    }
+    void pushAim(boolean trigger){
+        if(snes)Native.setLightgun(Math.round(aimX*255),Math.round(aimY*239),
+            trigger,aimCursor,gunTurbo,gunPause);
+        else Native.setPointer(Math.round((aimX*2-1)*32767),Math.round((aimY*2-1)*32767),trigger);
+        view.postInvalidate();
     }
     final Paint shaderPaint=new Paint();
     RadialGradient vignette; float vigW,vigH;
@@ -404,6 +496,9 @@ public class EmulatorActivity extends Activity {
             "🎨 Skin: "+SKINS[skin],"✨ Shader: "+SHADERS[shader],
             "👥 Multijugador WiFi"+(mpMode==1?" (anfitrión P1)":mpMode==2?" (invitado P2)":""),
             recording?"⏹ Detener grabación MP4":"🎬 Grabar MP4 (10 s)",
+            "🎯 Periférico: "+peripheralName(),
+            snes?"💿 MSU-1: estado":"🖼 HD pack: estado",
+            "🏅 RetroAchievements",
             "📝 Notas y guía","📷 Captura","🔄 Reiniciar","Salir"};
         new AlertDialog.Builder(this).setTitle(MainActivity.base(rom)+" · "+(snes?"SNES":"NES"))
             .setItems(items,(d,w)->{
@@ -417,9 +512,14 @@ public class EmulatorActivity extends Activity {
                 else if(w==10)pickShader();
                 else if(w==11)multiplayer();
                 else if(w==12){if(recording)stopRecording();else startRecording();}
-                else if(w==13)Extras.notes(this,rom);
-                else if(w==14)screenshot();
-                else if(w==15)synchronized(LOCK){Native.reset();}
+                else if(w==13)pickPeripheral();
+                else if(w==14)new AlertDialog.Builder(this)
+                    .setTitle(snes?"💿 MSU-1":"🖼 HD pack").setMessage(packStatus())
+                    .setPositiveButton("OK",null).show();
+                else if(w==15)Extras.raPanel(this,rom);
+                else if(w==16)Extras.notes(this,rom);
+                else if(w==17)screenshot();
+                else if(w==18)synchronized(LOCK){Native.reset();}
                 else finish();
             }).show();
     }
@@ -687,15 +787,36 @@ public class EmulatorActivity extends Activity {
         }catch(Exception ignored){}
     }
     void toast(String s){Toast.makeText(this,s,Toast.LENGTH_SHORT).show();}
+    int padPort(KeyEvent ev){
+        int dev=ev.getDeviceId();
+        if(dev<=0)return localPort();
+        Integer p=padPorts.get(dev);
+        if(p==null){ p=Math.min(3,padPorts.size()); padPorts.put(dev,p);
+            toast("Mando físico = jugador "+(p+1)); }
+        return p;
+    }
     @Override public boolean onKeyDown(int code,KeyEvent ev){
         Integer id=keyMap(code);
-        if(id!=null){setBtn(id,true);return true;}
+        if(id!=null){Native.setButtonPort(padPort(ev),id,true);return true;}
         return super.onKeyDown(code,ev);
     }
     @Override public boolean onKeyUp(int code,KeyEvent ev){
         Integer id=keyMap(code);
-        if(id!=null){setBtn(id,false);return true;}
+        if(id!=null){Native.setButtonPort(padPort(ev),id,false);return true;}
         return super.onKeyUp(code,ev);
+    }
+    @Override public boolean onGenericMotionEvent(MotionEvent ev){
+        if((ev.getSource()&InputDevice.SOURCE_JOYSTICK)==0)
+            return super.onGenericMotionEvent(ev);
+        int port=padPorts.containsKey(ev.getDeviceId())?padPorts.get(ev.getDeviceId()):localPort();
+        float hx=ev.getAxisValue(MotionEvent.AXIS_HAT_X), hy=ev.getAxisValue(MotionEvent.AXIS_HAT_Y);
+        float ax=ev.getAxisValue(MotionEvent.AXIS_X), ay=ev.getAxisValue(MotionEvent.AXIS_Y);
+        float x=Math.abs(hx)>.5f?hx:ax, y=Math.abs(hy)>.5f?hy:ay;
+        Native.setButtonPort(port,Native.LEFT,x<-.45f);
+        Native.setButtonPort(port,Native.RIGHT,x>.45f);
+        Native.setButtonPort(port,Native.UP,y<-.45f);
+        Native.setButtonPort(port,Native.DOWN,y>.45f);
+        return true;
     }
     Integer keyMap(int c){
         switch(c){

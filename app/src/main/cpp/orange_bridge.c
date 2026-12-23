@@ -47,11 +47,14 @@ static struct {
     void (*cheat_reset)(void); void (*cheat_set)(unsigned, bool, const char*);
 } R;
 
-#define MAX_W 512
-#define MAX_H 512
+#define MAX_W 2048
+#define MAX_H 2048
 static uint16_t framebuf[MAX_W * MAX_H];
 static unsigned frame_w = 256, frame_h = 240, pixel_format = 2;
-static volatile int buttons[2][16];
+static volatile int buttons[4][16];
+static volatile int pointer_x = 0, pointer_y = 0, pointer_pressed = 0;
+static volatile int gun_x = 128, gun_y = 120, gun_sent_x = 128, gun_sent_y = 120;
+static volatile int gun_trigger = 0, gun_cursor = 0, gun_turbo = 0, gun_pause = 0;
 static char system_dir[1024] = "", save_dir[1024] = "";
 static double sample_rate = 48000;
 
@@ -66,7 +69,14 @@ static bool env_cb(unsigned cmd, void* data) {
         case ENV_GET_SYSTEM_DIRECTORY: case ENV_GET_CORE_ASSETS_DIRECTORY:
             *(const char**)data = system_dir; return true;
         case ENV_GET_SAVE_DIRECTORY: *(const char**)data = save_dir; return true;
-        case ENV_GET_VARIABLE: ((struct retro_variable*)data)->value = NULL; return false;
+        case ENV_GET_VARIABLE: {
+            struct retro_variable* var = (struct retro_variable*)data;
+            var->value = NULL;
+            if (!strcmp(var->key, "fceumm_zapper_mode")) var->value = "touchscreen";
+            else if (!strcmp(var->key, "fceumm_hdpacks")) var->value = "enabled";
+            else if (!strcmp(var->key, "fceumm_show_crosshair")) var->value = "enabled";
+            return var->value != NULL;
+        }
         case ENV_GET_VARIABLE_UPDATE: *(bool*)data = false; return true;
         case ENV_GET_CAN_DUPE: *(bool*)data = true; return true;
         case ENV_GET_CORE_OPTIONS_VERSION: *(unsigned*)data = 0; return true;
@@ -114,8 +124,35 @@ static size_t audio_batch_cb(const int16_t* data, size_t frames) {
 static void poll_cb(void) {}
 static int16_t state_cb(unsigned port, unsigned device, unsigned index, unsigned id) {
     (void)index;
-    if (port > 1 || device != 1 || id >= 16) return 0; // RETRO_DEVICE_JOYPAD, 2 jugadores
-    return buttons[port][id] ? 1 : 0;
+    unsigned base = device & 0xff;
+    if (base == 1) { // JOYPAD / GAMEPAD / MULTITAP
+        if (id >= 12 && id < 48) { // bsnes multitap: jugador*12 + boton
+            unsigned player = id / 12, btn = id % 12;
+            return buttons[player][btn] ? 1 : 0;
+        }
+        if (port < 4 && id < 16) return buttons[port][id] ? 1 : 0;
+        return 0;
+    }
+    if (base == 6) { // POINTER (Zapper tactil FCEUmm)
+        if (id == 0) return (int16_t)pointer_x;
+        if (id == 1) return (int16_t)pointer_y;
+        if (id == 2) return pointer_pressed ? 1 : 0;
+        return 0;
+    }
+    if (base == 2) { // MOUSE (Zapper como raton)
+        if (id == 2) return pointer_pressed ? 1 : 0;
+        return 0;
+    }
+    if (base == 4) { // LIGHTGUN (Super Scope bsnes: X/Y relativos)
+        if (id == 0) { int d = gun_x - gun_sent_x; gun_sent_x = gun_x; return (int16_t)d; }
+        if (id == 1) { int d = gun_y - gun_sent_y; gun_sent_y = gun_y; return (int16_t)d; }
+        if (id == 2) return gun_trigger ? 1 : 0;
+        if (id == 3) return gun_cursor ? 1 : 0;
+        if (id == 4) return gun_turbo ? 1 : 0;
+        if (id == 5 || id == 6) return gun_pause ? 1 : 0;
+        return 0;
+    }
+    return 0;
 }
 #define SYM(name) do { R.name = dlsym(handle, "retro_" #name); if (!R.name) return JNI_FALSE; } while (0)
 
@@ -185,7 +222,26 @@ JNIEXPORT void JNICALL Java_com_zakponeck_orangenessnes_Native_setButton(JNIEnv*
     (void)env; (void)cls; if (id >= 0 && id < 16) buttons[0][id] = p ? 1 : 0;
 }
 JNIEXPORT void JNICALL Java_com_zakponeck_orangenessnes_Native_setButtonPort(JNIEnv* env, jclass cls, jint port, jint id, jboolean p) {
-    (void)env; (void)cls; if (port >= 0 && port < 2 && id >= 0 && id < 16) buttons[port][id] = p ? 1 : 0;
+    (void)env; (void)cls; if (port >= 0 && port < 4 && id >= 0 && id < 16) buttons[port][id] = p ? 1 : 0;
+}
+JNIEXPORT void JNICALL Java_com_zakponeck_orangenessnes_Native_setController(JNIEnv* env, jclass cls, jint port, jint device) {
+    (void)env; (void)cls; if (handle && port >= 0 && port < 8) R.set_controller_port_device((unsigned)port, (unsigned)device);
+}
+JNIEXPORT void JNICALL Java_com_zakponeck_orangenessnes_Native_setPointer(JNIEnv* env, jclass cls, jint x, jint y, jboolean p) {
+    (void)env; (void)cls; pointer_x = x; pointer_y = y; pointer_pressed = p ? 1 : 0;
+}
+JNIEXPORT void JNICALL Java_com_zakponeck_orangenessnes_Native_setLightgun(JNIEnv* env, jclass cls, jint x, jint y, jboolean t, jboolean c, jboolean tb, jboolean pa) {
+    (void)env; (void)cls; gun_x = x; gun_y = y;
+    gun_trigger = t ? 1 : 0; gun_cursor = c ? 1 : 0; gun_turbo = tb ? 1 : 0; gun_pause = pa ? 1 : 0;
+}
+JNIEXPORT jbyteArray JNICALL Java_com_zakponeck_orangenessnes_Native_getSystemRam(JNIEnv* env, jclass cls) {
+    (void)cls; if (!handle) return NULL;
+    size_t size = R.get_memory_size(2); void* data = R.get_memory_data(2);
+    if (!size || !data) return NULL;
+    if (size > 1048576) size = 1048576;
+    jbyteArray out = (*env)->NewByteArray(env, (jsize)size);
+    (*env)->SetByteArrayRegion(env, out, 0, (jsize)size, data);
+    return out;
 }
 JNIEXPORT void JNICALL Java_com_zakponeck_orangenessnes_Native_reset(JNIEnv* env, jclass cls) { (void)env; (void)cls; if (handle) R.reset(); }
 JNIEXPORT jbyteArray JNICALL Java_com_zakponeck_orangenessnes_Native_serialize(JNIEnv* env, jclass cls) {
@@ -230,5 +286,5 @@ JNIEXPORT void JNICALL Java_com_zakponeck_orangenessnes_Native_resetCheats(JNIEn
 JNIEXPORT void JNICALL Java_com_zakponeck_orangenessnes_Native_unload(JNIEnv* env, jclass cls) {
     (void)env; (void)cls;
     if (handle) { R.unload_game(); R.deinit(); dlclose(handle); handle = NULL; }
-    memset(buttons, 0, sizeof(buttons));
+    memset(buttons, 0, sizeof(buttons)); pointer_pressed = gun_trigger = gun_cursor = 0; gun_sent_x = 128; gun_sent_y = 120;
 }
