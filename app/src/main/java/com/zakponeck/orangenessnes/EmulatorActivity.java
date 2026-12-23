@@ -505,7 +505,7 @@ public class EmulatorActivity extends Activity {
         cv.drawBitmap(shaderBmp,x,y,shaderPaint);
     }
     void menu(){
-        String[] items={"💾 Guardar estado","📂 Cargar estado","↶ Rewind (30 s)","🎮 Editar controles",
+        String[] items={"💾 Guardar estado","📂 Cargar estado","↺ Reiniciar juego","↶ Rewind (30 s)","🎮 Editar controles",
             "🧩 Cheats","⏩ Velocidad: "+speed+"x",muted?"🔊 Activar sonido":"🔇 Silenciar",
             "🔊 Volumen del juego: "+volume+"%",
             smooth?"Filtro: suave":"Filtro: píxel",
@@ -515,31 +515,47 @@ public class EmulatorActivity extends Activity {
             "🎯 Periférico: "+peripheralName(),
             snes?"💿 MSU-1: estado":"🖼 HD pack: estado",
             "🏅 RetroAchievements",
-            "📝 Notas y guía","📷 Captura","🔄 Reiniciar","Salir"};
+            "📝 Notas y guía","📷 Captura","Salir"};
         new AlertDialog.Builder(this).setTitle(MainActivity.base(rom)+" · "+(snes?"SNES":"NES"))
             .setItems(items,(d,w)->{
-                if(w==0)slots(true); else if(w==1)slots(false); else if(w==2)doRewind();
-                else if(w==3)editControls(); else if(w==4)cheats();
-                else if(w==5){speed=speed>=4?.5:speed*2;toast("Velocidad "+speed+"x");}
-                else if(w==6)muted=!muted;
-                else if(w==7)volumeDialog();
-                else if(w==8)smooth=!smooth;
-                else if(w==9)pickSkin();
-                else if(w==10)pickShader();
-                else if(w==11)multiplayer();
-                else if(w==12){if(recording)stopRecording();else startRecording();}
-                else if(w==13)pickPeripheral();
-                else if(w==14)new AlertDialog.Builder(this)
+                if(w==0)slots(true); else if(w==1)slots(false); else if(w==3)doRewind();
+                else if(w==4)editControls(); else if(w==5)cheats();
+                else if(w==6){speed=speed>=4?.5:speed*2;toast("Velocidad "+speed+"x");}
+                else if(w==7)muted=!muted;
+                else if(w==8)volumeDialog();
+                else if(w==9)smooth=!smooth;
+                else if(w==10)pickSkin();
+                else if(w==11)pickShader();
+                else if(w==12)multiplayer();
+                else if(w==13){if(recording)stopRecording();else startRecording();}
+                else if(w==14)pickPeripheral();
+                else if(w==15)new AlertDialog.Builder(this)
                     .setTitle(snes?"💿 MSU-1":"🖼 HD pack").setMessage(packStatus())
                     .setPositiveButton("OK",null).show();
-                else if(w==15)Extras.raPanel(this,rom);
-                else if(w==16)Extras.notes(this,rom);
-                else if(w==17)screenshot();
-                else if(w==18)synchronized(LOCK){Native.reset();}
+                else if(w==16)Extras.raPanel(this,rom);
+                else if(w==17)Extras.notes(this,rom);
+                else if(w==18)screenshot();
+                else if(w==2)confirmReset();
                 else finish();
             }).show();
     }
 
+    void confirmReset(){
+        new AlertDialog.Builder(this).setTitle("Reiniciar juego")
+            .setMessage("El juego vuelve a empezar desde cero sin cerrar la app. "
+                +"Tu partida guardada (.sav) y tus estados guardados se conservan, "
+                +"pero el progreso no guardado se pierde.")
+            .setPositiveButton("Reiniciar",(d,w)->{
+                synchronized(LOCK){
+                    rewind.clear(); java.util.Arrays.fill(localBtn,false); remoteMask=0;
+                    for(PadView pv:pad.values()){pv.pressed=false;java.util.Arrays.fill(pv.dirs,false);pv.invalidate();}
+                    for(int port=0;port<4;port++)for(int i=0;i<16;i++)Native.setButtonPort(port,i,false);
+                    Native.reset();
+                }
+                toast("Juego reiniciado");
+            })
+            .setNegativeButton("Cancelar",null).show();
+    }
     void volumeDialog(){
         SeekBar sb=new SeekBar(this); sb.setMax(100); sb.setProgress(volume); sb.setMinimumHeight((int)dp(52));
         new AlertDialog.Builder(this).setTitle("🔊 Volumen de "+MainActivity.base(rom)).setView(sb)

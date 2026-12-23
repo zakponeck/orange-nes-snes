@@ -513,7 +513,7 @@ public class MainActivity extends Activity {
     }
     String appVersion(){
         try{ return getPackageManager().getPackageInfo(getPackageName(),0).versionName; }
-        catch(Exception e){ return "1.5.2"; }
+        catch(Exception e){ return "1.5.3"; }
     }
     void credits(){
         new AlertDialog.Builder(this).setTitle("Créditos")
