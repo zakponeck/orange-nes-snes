@@ -37,17 +37,17 @@ public class EmulatorActivity extends Activity {
     static class Def{String name;int id,kind,color;float x,y,w,h;
         Def(String n,int i,float x,float y,float w,float h,int kind,int color){
             name=n;id=i;this.x=x;this.y=y;this.w=w;this.h=h;this.kind=kind;this.color=color;}}
-    static final int ORANGE=0xFFFF7A1A, RED=0xFFFF4B3E, YELLOW=0xFFFFC21A,
+    static final int ORANGE=0xFFFF7A1A, LAVENDER=0xFFB9B3E6, RED=0xFFFF4B3E, YELLOW=0xFFFFC21A,
         BLUE=0xFF3E9BFF, GREEN=0xFF37C978, GREY=0xFFB8BDC7;
     List<Def> defs(){
         List<Def> d=new ArrayList<>(Arrays.asList(
-            new Def("D-PAD",-3,.145f,.72f,142,142,2,ORANGE),
+            new Def("D-PAD",-3,.145f,.72f,142,142,2,LAVENDER),
             new Def("B",Native.B,snes?.74f:.73f,.81f,68,68,0,snes?YELLOW:RED),
             new Def("A",Native.A,.885f,.665f,68,68,0,RED),
             new Def("SELECT",Native.SELECT,.405f,.925f,96,48,1,GREY),
             new Def("START",Native.START,.575f,.925f,96,48,1,GREY),
-            new Def("☰",-1,.94f,.075f,52,52,3,ORANGE),
-            new Def("↶",-2,.06f,.075f,52,52,3,ORANGE)));
+            new Def("☰",-1,.94f,.075f,52,52,3,LAVENDER),
+            new Def("↶",-2,.06f,.075f,52,52,3,LAVENDER)));
         if(snes){ d.add(new Def("Y",Native.Y,.595f,.665f,60,60,0,GREEN));
                   d.add(new Def("X",Native.X,.74f,.52f,60,60,0,BLUE));
                   d.add(new Def("L",Native.L,.09f,.30f,84,48,1,GREY));
@@ -221,12 +221,12 @@ public class EmulatorActivity extends Activity {
             cv.save(); cv.translate(0,dp(2.5f)); cv.drawPath(cross,shadow); cv.restore();
             fill.setColor(Color.argb(104,24,26,34)); cv.drawPath(cross,fill);
             // brazo pulsado en naranja
-            fill.setColor(withAlpha(skinColor(ORANGE),200));
+            fill.setColor(withAlpha(skinColor(def.color),200));
             if(dirs[0])cv.drawRoundRect(cx-half,t,cx+half,cy,rad,rad,fill);
             if(dirs[1])cv.drawRoundRect(cx-half,cy,cx+half,b,rad,rad,fill);
             if(dirs[2])cv.drawRoundRect(l,cy-half,cx,cy+half,rad,rad,fill);
             if(dirs[3])cv.drawRoundRect(cx,cy-half,r,cy+half,rad,rad,fill);
-            stroke.setColor(withAlpha(skinColor(ORANGE),200)); stroke.setStrokeWidth(dp(2));
+            stroke.setColor(withAlpha(skinColor(def.color),200)); stroke.setStrokeWidth(dp(2));
             cv.drawPath(cross,stroke);
             fill.setColor(Color.argb(70,255,255,255));
             cv.drawCircle(cx,cy,arm*.20f,fill);

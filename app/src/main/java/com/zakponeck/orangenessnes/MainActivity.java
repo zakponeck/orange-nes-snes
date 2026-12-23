@@ -4,6 +4,7 @@ import android.app.*;
 import android.content.*;
 import android.database.Cursor;
 import android.graphics.*;
+import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
 import android.util.LruCache;
 import android.net.Uri;
@@ -26,6 +27,9 @@ public class MainActivity extends Activity {
     String filter="Todos"; File coverTarget;
     EditText search; ListView list; TextView status; SharedPreferences prefs;
     BaseAdapter adapter; final List<Button> chipBtns=new ArrayList<>();
+    // Barra lateral deslizable compacta + ROM recien importada visible
+    Shell shell; LinearLayout drawer; View scrim; boolean drawerOpen=false; int drawerW;
+    final List<String> lastImported=new ArrayList<>(); String highlightName=null;
     // Carátulas en caché (antes se decodificaba/creaba un bitmap 300x380 por fila y por refresco)
     final LruCache<String,Bitmap> coverCache=new LruCache<String,Bitmap>(8*1024*1024){
         protected int sizeOf(String k,Bitmap b){return b.getByteCount();}};
@@ -37,72 +41,193 @@ public class MainActivity extends Activity {
     static String base(File f){ String n=f.getName(); int i=n.lastIndexOf('.'); return i>0?n.substring(0,i):n; }
     static String system(File f){ return isSnes(f)?"SNES":"NES"; }
 
+    // Contenedor con gesto de borde: deslizar desde la izquierda abre la barra
+    // lateral y deslizarla a la izquierda la cierra (sin robar el scroll vertical).
+    class Shell extends FrameLayout {
+        float downX,downY; boolean dragging=false, fromEdge=false;
+        Shell(Context c){ super(c); }
+        @Override public boolean onInterceptTouchEvent(MotionEvent e){
+            if(e.getActionMasked()==MotionEvent.ACTION_DOWN){
+                downX=e.getX(); downY=e.getY(); dragging=false;
+                fromEdge=(!drawerOpen&&downX<dp(26))||(drawerOpen&&downX<drawerW);
+            } else if(e.getActionMasked()==MotionEvent.ACTION_MOVE&&fromEdge){
+                float dx=e.getX()-downX, dy=e.getY()-downY;
+                if(Math.abs(dx)>dp(14)&&Math.abs(dx)>Math.abs(dy)*1.4f
+                        &&((!drawerOpen&&dx>0)||(drawerOpen&&dx<0))){
+                    dragging=true; return true; }
+            }
+            return super.onInterceptTouchEvent(e);
+        }
+        @Override public boolean onTouchEvent(MotionEvent e){
+            if(!dragging) return super.onTouchEvent(e);
+            float dx=e.getX()-downX;
+            if(e.getActionMasked()==MotionEvent.ACTION_MOVE){
+                float base=drawerOpen?0:-drawerW;
+                float tx=Math.max(-drawerW,Math.min(0,base+dx));
+                drawer.setVisibility(View.VISIBLE); drawer.setTranslationX(tx);
+                scrim.setVisibility(View.VISIBLE);
+                scrim.setAlpha(0.55f*(1f+tx/(float)drawerW));
+                return true;
+            }
+            if(e.getActionMasked()==MotionEvent.ACTION_UP
+                    ||e.getActionMasked()==MotionEvent.ACTION_CANCEL){
+                boolean open=drawerOpen?dx>-drawerW/3f:dx>drawerW/3f;
+                dragging=false; setDrawer(open,true); return true;
+            }
+            return true;
+        }
+    }
+    void setDrawer(boolean open,boolean animate){
+        drawerOpen=open;
+        if(open){ drawer.setVisibility(View.VISIBLE); scrim.setVisibility(View.VISIBLE); }
+        float tx=open?0:-drawerW, alpha=open?0.55f:0f;
+        if(animate){
+            drawer.animate().translationX(tx).setDuration(220).withEndAction(()->{
+                if(!drawerOpen){ drawer.setVisibility(View.INVISIBLE);
+                    scrim.setVisibility(View.GONE); } }).start();
+            scrim.animate().alpha(alpha).setDuration(220).start();
+        } else {
+            drawer.setTranslationX(tx); scrim.setAlpha(alpha);
+            drawer.setVisibility(open?View.VISIBLE:View.INVISIBLE);
+            scrim.setVisibility(open?View.VISIBLE:View.GONE);
+        }
+    }
+    @Override public void onBackPressed(){
+        if(drawerOpen){ setDrawer(false,true); return; }
+        super.onBackPressed();
+    }
+    Button drawerItem(String t,Runnable action){
+        Button b=new Button(this); b.setText(t); b.setAllCaps(false);
+        b.setGravity(Gravity.LEFT|Gravity.CENTER_VERTICAL);
+        b.setTextSize(15); b.setTextColor(Color.rgb(236,234,244));
+        b.setMinHeight(dp(46)); b.setPadding(dp(12),0,dp(12),0);
+        b.setContentDescription(t);
+        GradientDrawable g=new GradientDrawable(); g.setColor(Color.TRANSPARENT);
+        g.setCornerRadius(dp(12)); b.setBackground(g);
+        b.setOnClickListener(v->{ setDrawer(false,true); action.run(); });
+        LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);
+        lp.setMargins(0,dp(1),0,dp(1)); b.setLayoutParams(lp); return b;
+    }
+    TextView label(String t,int size,int color,boolean bold){
+        TextView v=new TextView(this); v.setText(t); v.setTextSize(size);
+        v.setTextColor(color); if(bold)v.setTypeface(Typeface.DEFAULT_BOLD);
+        return v;
+    }
+
     @Override protected void onCreate(Bundle b){
         super.onCreate(b); prefs=getSharedPreferences("orange",MODE_PRIVATE);
+        drawerW=dp(248);
+        shell=new Shell(this); shell.setBackgroundColor(Color.rgb(18,17,24));
         LinearLayout root=new LinearLayout(this); root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(Color.rgb(24,20,28));
-        root.setPadding(dp(16),dp(20),dp(16),dp(12));
-        // Insets reales (barra de estado/navegación/corte de pantalla): nada queda tapado
-        root.setOnApplyWindowInsetsListener((v,in)->{
-            v.setPadding(dp(16)+in.getSystemWindowInsetLeft(),dp(16)+in.getSystemWindowInsetTop(),
-                dp(16)+in.getSystemWindowInsetRight(),dp(12)+in.getSystemWindowInsetBottom());
-            return in; });
-        TextView title=new TextView(this); title.setText("🍊 Orange NES+SNES");
-        title.setTextColor(Color.WHITE); title.setTextSize(28); title.setTypeface(Typeface.DEFAULT_BOLD);
-        root.addView(title);
-        TextView sub=new TextView(this);
-        sub.setText("NES con FCEUmm · SNES con bsnes-mercury · sin juegos ni BIOS incluidos");
-        sub.setTextColor(Color.rgb(255,183,120)); sub.setTextSize(14); root.addView(sub);
-        LinearLayout row=new LinearLayout(this); row.setOrientation(LinearLayout.HORIZONTAL);
-        row.addView(btn("＋ ROMs",v->pick(REQ_IMPORT,true)));
-        row.addView(btn("🔎 Carpeta",v->{
-            Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE); startActivityForResult(i,REQ_SCAN); }));
-        row.addView(btn("☁ Sync",v->syncDialog()));
-        row.addView(btn("⚙ Ajustes",v->settings()));
-        root.addView(row);
-        LinearLayout row2=new LinearLayout(this); row2.setOrientation(LinearLayout.HORIZONTAL);
-        row2.addView(btn("📊 Estadísticas",v->Extras.showStats(this,games)));
-        row2.addView(btn("🏅 Logros",v->Extras.showAchievements(this)));
-        root.addView(row2);
-        LinearLayout chips=new LinearLayout(this); chips.setOrientation(LinearLayout.HORIZONTAL);
-        for(String f:new String[]{"Todos","NES","SNES","★ Favoritos"}){
-            Button c=btn(f,v->{filter=f; applyFilter();}); chipBtns.add(c); chips.addView(c); }
-        root.addView(chips);
-        search=new EditText(this); search.setHint("Buscar juego…"); search.setTextColor(Color.WHITE);
-        search.setMinHeight(dp(52)); search.setContentDescription("Buscar juego");
-        search.setHintTextColor(Color.GRAY); search.setSingleLine(true);
+        root.setBackgroundColor(Color.rgb(18,17,24));
+        root.setPadding(dp(14),dp(10),dp(14),dp(8));
+        shell.addView(root,new FrameLayout.LayoutParams(-1,-1));
+        LinearLayout top=new LinearLayout(this); top.setOrientation(LinearLayout.HORIZONTAL);
+        top.setGravity(Gravity.CENTER_VERTICAL);
+        Button menu=new Button(this); menu.setText("☰"); menu.setAllCaps(false);
+        menu.setTextSize(18); menu.setTextColor(Color.WHITE);
+        menu.setMinWidth(dp(44)); menu.setMinHeight(dp(44));
+        menu.setPadding(0,0,0,0); menu.setContentDescription("Abrir barra lateral");
+        menu.setBackground(roundBg(Color.rgb(35,32,46),Color.rgb(58,54,77)));
+        menu.setOnClickListener(v->setDrawer(true,true));
+        top.addView(menu,new LinearLayout.LayoutParams(dp(44),dp(44)));
+        LinearLayout titles=new LinearLayout(this); titles.setOrientation(LinearLayout.VERTICAL);
+        titles.setPadding(dp(10),0,dp(8),0);
+        titles.addView(label("Orange NES+SNES",19,Color.WHITE,true));
+        titles.addView(label("Biblioteca · FCEUmm / bsnes-mercury",11,Color.rgb(165,159,188),false));
+        top.addView(titles,new LinearLayout.LayoutParams(0,-2,1));
+        Button imp=new Button(this); imp.setText("＋ ROMs"); imp.setAllCaps(false);
+        imp.setTextSize(14); imp.setTypeface(Typeface.DEFAULT_BOLD);
+        imp.setMinHeight(dp(40)); imp.setPadding(dp(14),0,dp(14),0);
+        imp.setContentDescription("Importar ROMs");
+        imp.setBackground(roundBg(Color.rgb(236,234,244),Color.rgb(236,234,244)));
+        imp.setTextColor(Color.rgb(24,22,34));
+        imp.setOnClickListener(v->pick(REQ_IMPORT,true));
+        top.addView(imp,new LinearLayout.LayoutParams(-2,dp(40)));
+        root.addView(top);
+        search=new EditText(this); search.setHint("Buscar en tu biblioteca…");
+        search.setTextColor(Color.WHITE); search.setHintTextColor(Color.rgb(140,134,165));
+        search.setTextSize(15); search.setMinHeight(dp(44)); search.setSingleLine(true);
+        search.setPadding(dp(14),0,dp(14),0);
+        search.setBackground(roundBg(Color.rgb(30,28,41),Color.rgb(58,54,77)));
+        search.setContentDescription("Buscar juego");
         search.addTextChangedListener(new TextWatcher(){
             public void beforeTextChanged(CharSequence s,int a,int b,int c){}
             public void onTextChanged(CharSequence s,int a,int b,int c){ applyFilter(); }
             public void afterTextChanged(Editable s){} });
-        root.addView(search);
-        status=new TextView(this); status.setTextColor(Color.LTGRAY);
-        status.setTextSize(14); status.setPadding(dp(4),dp(6),dp(4),dp(6)); root.addView(status);
-        list=new ListView(this); list.setDividerHeight(dp(6));
+        LinearLayout.LayoutParams slp=new LinearLayout.LayoutParams(-1,dp(44));
+        slp.setMargins(0,dp(10),0,dp(8)); root.addView(search,slp);
+        HorizontalScrollView hsv=new HorizontalScrollView(this);
+        hsv.setHorizontalScrollBarEnabled(false);
+        LinearLayout chips=new LinearLayout(this); chips.setOrientation(LinearLayout.HORIZONTAL);
+        for(String f:new String[]{"Todos","NES","SNES","★ Favoritos"}){
+            Button c=btn(f,v->{filter=f; applyFilter();}); chipBtns.add(c); chips.addView(c); }
+        hsv.addView(chips); root.addView(hsv);
+        status=new TextView(this); status.setTextColor(Color.rgb(165,159,188));
+        status.setTextSize(12); status.setPadding(dp(2),dp(6),dp(2),dp(6)); root.addView(status);
+        list=new ListView(this); list.setDividerHeight(dp(8));
+        list.setDivider(new ColorDrawable(Color.TRANSPARENT));
+        list.setSelector(new ColorDrawable(Color.TRANSPARENT));
         list.setCacheColorHint(Color.TRANSPARENT); list.setFastScrollEnabled(true);
         adapter=makeAdapter(); list.setAdapter(adapter);
         list.setOnItemClickListener((p,v,i,id)->play(shown.get(i)));
         list.setOnItemLongClickListener((p,v,i,id)->{ gameMenu(shown.get(i)); return true; });
         root.addView(list,new LinearLayout.LayoutParams(-1,0,1));
-        setContentView(root); refresh();
+        scrim=new View(this); scrim.setBackgroundColor(Color.BLACK); scrim.setAlpha(0f);
+        scrim.setVisibility(View.GONE); scrim.setContentDescription("Cerrar barra lateral");
+        scrim.setOnClickListener(v->setDrawer(false,true));
+        shell.addView(scrim,new FrameLayout.LayoutParams(-1,-1));
+        drawer=new LinearLayout(this); drawer.setOrientation(LinearLayout.VERTICAL);
+        drawer.setBackgroundColor(Color.rgb(27,25,37)); drawer.setElevation(dp(16));
+        drawer.setPadding(dp(16),dp(18),dp(16),dp(14));
+        drawer.addView(label("🍊 Orange",20,Color.WHITE,true));
+        drawer.addView(label("NES+SNES · biblioteca personal",12,Color.rgb(165,159,188),false));
+        View div=new View(this); div.setBackgroundColor(Color.rgb(58,54,77));
+        LinearLayout.LayoutParams dlp=new LinearLayout.LayoutParams(-1,dp(1));
+        dlp.setMargins(0,dp(14),0,dp(10)); drawer.addView(div,dlp);
+        drawer.addView(drawerItem("▦  Biblioteca",()->{}));
+        drawer.addView(drawerItem("＋  Importar ROMs",()->pick(REQ_IMPORT,true)));
+        drawer.addView(drawerItem("🔎  Escanear carpeta / SD",()->
+            startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE),REQ_SCAN)));
+        drawer.addView(drawerItem("☁  Sync y respaldo",this::syncDialog));
+        drawer.addView(drawerItem("📊  Estadísticas",()->Extras.showStats(this,games)));
+        drawer.addView(drawerItem("🏅  Logros",()->Extras.showAchievements(this)));
+        drawer.addView(drawerItem("⚙  Ajustes y créditos",this::settings));
+        View spacer=new View(this);
+        drawer.addView(spacer,new LinearLayout.LayoutParams(-1,0,1));
+        drawer.addView(label("zakponeck\nvargvikernes05@gmail.com\n"
+            +"FCEUmm GPL-2.0 · bsnes-mercury GPL-3.0\nSin juegos ni BIOS incluidos",
+            11,Color.rgb(140,134,165),false));
+        FrameLayout.LayoutParams drlp=new FrameLayout.LayoutParams(drawerW,-1,Gravity.START);
+        shell.addView(drawer,drlp);
+        drawer.setTranslationX(-drawerW); drawer.setVisibility(View.INVISIBLE);
+        shell.setOnApplyWindowInsetsListener((v,in)->{
+            root.setPadding(dp(14)+in.getSystemWindowInsetLeft(),
+                dp(10)+in.getSystemWindowInsetTop(),
+                dp(14)+in.getSystemWindowInsetRight(),
+                dp(8)+in.getSystemWindowInsetBottom());
+            drawer.setPadding(dp(16),dp(18)+in.getSystemWindowInsetTop(),
+                dp(16),dp(14)+in.getSystemWindowInsetBottom());
+            return in; });
+        setContentView(shell); refresh();
         String playPath=getIntent()==null?null:getIntent().getStringExtra("play");
         if(playPath!=null){ File pf=new File(playPath); if(pf.isFile())play(pf); }
     }
     GradientDrawable roundBg(int fill,int stroke){
         GradientDrawable g=new GradientDrawable(); g.setColor(fill);
-        g.setCornerRadius(dp(16)); g.setStroke(dp(1),stroke); return g; }
+        g.setCornerRadius(dp(14)); g.setStroke(dp(1),stroke); return g; }
     void styleBtn(Button b,boolean selected){
-        b.setBackground(roundBg(selected?Color.rgb(255,122,26):Color.rgb(52,42,60),
-            selected?Color.rgb(255,183,120):Color.rgb(120,96,140)));
-        b.setTextColor(selected?Color.rgb(28,16,4):Color.WHITE); }
+        b.setBackground(roundBg(selected?Color.rgb(236,234,244):Color.rgb(35,32,46),
+            selected?Color.rgb(236,234,244):Color.rgb(58,54,77)));
+        b.setTextColor(selected?Color.rgb(24,22,34):Color.rgb(205,200,222)); }
     Button btn(String t,View.OnClickListener l){
         Button b=new Button(this); b.setText(t); b.setAllCaps(false);
-        b.setMinHeight(dp(52)); b.setMinimumWidth(dp(48));
-        b.setMaxLines(2); b.setEllipsize(null); b.setPadding(dp(6),dp(6),dp(6),dp(6));
-        b.setContentDescription(t); b.setTextSize(15); styleBtn(b,false);
+        b.setMinHeight(dp(38)); b.setMinimumWidth(dp(48));
+        b.setMaxLines(1); b.setEllipsize(null); b.setPadding(dp(14),0,dp(14),0);
+        b.setContentDescription(t); b.setTextSize(14); styleBtn(b,false);
         b.setOnClickListener(l);
-        LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,-2,1);
-        lp.setMargins(dp(3),dp(5),dp(3),dp(5));
+        LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-2,dp(38));
+        lp.setMargins(dp(3),dp(2),dp(3),dp(2));
         b.setLayoutParams(lp); return b;
     }
     void pick(int req,boolean multiple){
@@ -146,24 +271,28 @@ public class MainActivity extends Activity {
                     h=new Holder();
                     h.row=new LinearLayout(MainActivity.this);
                     h.row.setOrientation(LinearLayout.HORIZONTAL);
-                    h.row.setPadding(dp(10),dp(10),dp(10),dp(10)); h.row.setMinimumHeight(dp(64));
-                    h.row.setBackground(roundBg(Color.rgb(42,34,48),Color.rgb(96,76,112)));
+                    h.row.setPadding(dp(10),dp(9),dp(10),dp(9)); h.row.setMinimumHeight(dp(72));
+                    h.row.setGravity(Gravity.CENTER_VERTICAL);
                     h.img=new ImageView(MainActivity.this);
                     h.img.setScaleType(ImageView.ScaleType.CENTER_CROP);
-                    h.row.addView(h.img,new LinearLayout.LayoutParams(dp(56),dp(72)));
+                    h.row.addView(h.img,new LinearLayout.LayoutParams(dp(48),dp(60)));
                     LinearLayout col=new LinearLayout(MainActivity.this);
-                    col.setOrientation(LinearLayout.VERTICAL); col.setPadding(dp(12),dp(2),dp(2),dp(2));
+                    col.setOrientation(LinearLayout.VERTICAL); col.setPadding(dp(12),dp(2),dp(8),dp(2));
                     h.name=new TextView(MainActivity.this);
-                    h.name.setTextColor(Color.WHITE); h.name.setTextSize(18); h.name.setMaxLines(2);
+                    h.name.setTextColor(Color.WHITE); h.name.setTextSize(16); h.name.setMaxLines(2);
                     h.name.setEllipsize(TextUtils.TruncateAt.END); col.addView(h.name);
                     h.meta=new TextView(MainActivity.this);
-                    h.meta.setTextColor(Color.rgb(255,183,120)); h.meta.setTextSize(14); col.addView(h.meta);
-                    h.play=new Button(MainActivity.this); h.play.setText("▶ Jugar"); h.play.setAllCaps(false);
-                    h.play.setMinHeight(dp(48)); h.play.setMaxLines(1); styleBtn(h.play,true);
-                    col.addView(h.play);
+                    h.meta.setTextColor(Color.rgb(165,159,188)); h.meta.setTextSize(12); col.addView(h.meta);
+                    h.play=new Button(MainActivity.this); h.play.setText("▶"); h.play.setAllCaps(false);
+                    h.play.setTextSize(15); h.play.setMinWidth(dp(44)); h.play.setMinHeight(dp(40));
+                    h.play.setPadding(0,0,0,0); h.play.setMaxLines(1); styleBtn(h.play,true);
                     h.row.addView(col,new LinearLayout.LayoutParams(0,-2,1));
+                    h.row.addView(h.play,new LinearLayout.LayoutParams(dp(44),dp(40)));
                     h.row.setTag(h); v=h.row;
                 } else h=(Holder)v.getTag();
+                boolean fresh=f.getName().equals(highlightName);
+                h.row.setBackground(roundBg(fresh?Color.rgb(52,48,80):Color.rgb(30,28,41),
+                    fresh?Color.rgb(158,148,214):Color.rgb(58,54,77)));
                 h.row.setContentDescription(base(f)+", "+system(f));
                 h.img.setImageBitmap(cover(f));
                 h.img.setContentDescription("Carátula de "+base(f));
@@ -171,7 +300,8 @@ public class MainActivity extends Activity {
                 long mins=prefs.getLong("time_"+f.getName(),0)/60000;
                 int states=0; File sd=new File(getFilesDir(),"states/"+base(f));
                 if(sd.isDirectory()&&sd.list()!=null) for(String s:sd.list()) if(s.endsWith(".state")) states++;
-                h.meta.setText(system(f)+" · "+(f.length()/1024)+" KB · estados "+states+"/10 · jugado "+mins+" min");
+                h.meta.setText(system(f)+" · "+(f.length()/1024)+" KB · estados "+states+"/10 · "+mins+" min"
+                    +(fresh?" · recién importada ✓":""));
                 h.play.setContentDescription("Jugar "+base(f));
                 h.play.setOnClickListener(x->play(f));
                 return v;
@@ -199,12 +329,12 @@ public class MainActivity extends Activity {
         if(b==null){ // carátula generada al tamaño que se ve (56x72dp), no 300x380
             b=Bitmap.createBitmap(168,216,Bitmap.Config.ARGB_8888);
             Canvas cv=new Canvas(b);
-            cv.drawColor(isSnes(f)?Color.rgb(90,70,180):Color.rgb(190,40,40));
+            cv.drawColor(isSnes(f)?Color.rgb(64,58,112):Color.rgb(104,58,72));
             Paint p=new Paint(Paint.ANTI_ALIAS_FLAG); p.setColor(Color.WHITE);
             p.setTextSize(36); p.setTypeface(Typeface.DEFAULT_BOLD); p.setTextAlign(Paint.Align.CENTER);
             cv.drawText(system(f),84,62,p); p.setTextSize(24);
             String t=base(f); if(t.length()>14)t=t.substring(0,14)+"…";
-            cv.drawText(t,84,125,p); p.setTextSize(40); cv.drawText("🍊",84,182,p);
+            cv.drawText(t,84,125,p); p.setTextSize(34); cv.drawText("▶",84,182,p);
         }
         coverCache.put(key,b); return b;
     }
@@ -235,7 +365,7 @@ public class MainActivity extends Activity {
     }
     void settings(){
         new AlertDialog.Builder(this).setTitle("⚙ Ajustes")
-            .setMessage("Orange NES+SNES v1.3.2\nCréditos: zakponeck\nvargvikernes05@gmail.com\n\n"+
+            .setMessage("Orange NES+SNES v1.4.0\nCréditos: zakponeck\nvargvikernes05@gmail.com\n\n"+
             "NES: FCEUmm (libretro), GPL-2.0.\nSNES: bsnes-mercury (libretro), GPL-3.0.\n"+
             "Puente libretro propio. Licencias completas dentro del APK (assets).\n\n"+
             "APK universal: arm64-v8a, armeabi-v7a, x86_64 y x86. Android 7+.\n"+
@@ -305,12 +435,12 @@ public class MainActivity extends Activity {
     }
     void webdavConfig(){
         LinearLayout col=new LinearLayout(this); col.setOrientation(LinearLayout.VERTICAL);
-        EditText url=new EditText(this); url.setMinHeight(dp(52)); url.setPadding(dp(12),dp(12),dp(12),dp(12));
+        EditText url=new EditText(this); url.setMinHeight(dp(46)); url.setPadding(dp(12),dp(12),dp(12),dp(12));
         url.setHint("https://servidor/remote.php/dav/files/usuario/orange.zip");
         url.setText(prefs.getString("dav_url","")); col.addView(url);
-        EditText user=new EditText(this); user.setMinHeight(dp(52)); user.setPadding(dp(12),dp(12),dp(12),dp(12)); user.setHint("Usuario");
+        EditText user=new EditText(this); user.setMinHeight(dp(46)); user.setPadding(dp(12),dp(12),dp(12),dp(12)); user.setHint("Usuario");
         user.setText(prefs.getString("dav_user","")); col.addView(user);
-        EditText pass=new EditText(this); pass.setMinHeight(dp(52)); pass.setPadding(dp(12),dp(12),dp(12),dp(12)); pass.setHint("Contraseña (solo en tu teléfono)");
+        EditText pass=new EditText(this); pass.setMinHeight(dp(46)); pass.setPadding(dp(12),dp(12),dp(12),dp(12)); pass.setHint("Contraseña (solo en tu teléfono)");
         pass.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD); col.addView(pass);
         new AlertDialog.Builder(this).setTitle("WebDAV").setView(col)
             .setPositiveButton("Guardar",(d,w)->prefs.edit()
@@ -383,12 +513,33 @@ public class MainActivity extends Activity {
         byte[] b=new byte[8192]; int n; while((n=in.read(b))>0)out.write(b,0,n);
     }
     void toast(String s){ Toast.makeText(this,s,Toast.LENGTH_LONG).show(); }
+    void showImported(){
+        if(lastImported.isEmpty()){ refresh(); return; }
+        filter="Todos"; highlightName=lastImported.get(0);
+        if(search!=null&&search.getText().length()>0) search.setText("");
+        refresh();
+        int extra=lastImported.size()-1;
+        status.setText("✓ Importada y visible: "+base(new File(highlightName))
+            +(extra>0?" (+"+extra+" más)":"")+" · toca para jugar");
+        scrollToHighlight();
+    }
+    void scrollToHighlight(){
+        if(list==null||highlightName==null)return;
+        int idx=-1;
+        for(int i=0;i<shown.size();i++)
+            if(shown.get(i).getName().equals(highlightName)){ idx=i; break; }
+        if(idx<0)return;
+        final int at=idx;
+        list.post(()->{ list.setSelectionFromTop(at,dp(8));
+            list.smoothScrollToPositionFromTop(at,dp(8),350); });
+    }
 
     @Override protected void onActivityResult(int req,int res,Intent data){
         super.onActivityResult(req,res,data);
         if(res!=RESULT_OK||data==null)return;
         try{
-            if(req==REQ_SCAN){ scanTree(data.getData()); refresh(); return; }
+            if(req==REQ_SCAN){ lastImported.clear(); scanTree(data.getData());
+                showImported(); return; }
             if(req==REQ_EXPORT){
                 try(OutputStream o=getContentResolver().openOutputStream(data.getData())){
                     if(coverTarget!=null&&coverTarget.getName().endsWith(".sav")){
@@ -398,6 +549,7 @@ public class MainActivity extends Activity {
                 }
                 toast("Exportado ✓"); return;
             }
+            if(req==REQ_IMPORT||req==REQ_PATCH) lastImported.clear();
             List<Uri> uris=new ArrayList<>();
             if(data.getClipData()!=null)
                 for(int i=0;i<data.getClipData().getItemCount();i++)
@@ -411,7 +563,8 @@ public class MainActivity extends Activity {
                     try(InputStream in=getContentResolver().openInputStream(u)){readBackup(in);} n++;
                 } else n+=importUri(u);
             }
-            toast("Importado: "+n); refresh();
+            toast("Importado: "+n);
+            if((req==REQ_IMPORT||req==REQ_PATCH)&&n>0) showImported(); else refresh();
         }catch(Exception e){ toast("Error: "+e.getMessage()); }
     }
     String displayName(Uri u){
@@ -448,6 +601,7 @@ public class MainActivity extends Activity {
         File dir=new File(romsDir(),isSnes(new File(name))?"snes":"nes"); dir.mkdirs();
         File out=new File(dir,safe(name));
         try(OutputStream o=new FileOutputStream(out)){copy(in,o);}
+        if(!lastImported.contains(out.getName())) lastImported.add(out.getName());
     }
     void saveCover(String name,InputStream in) throws IOException {
         File dir=new File(getFilesDir(),"covers"); dir.mkdirs();
@@ -468,6 +622,7 @@ public class MainActivity extends Activity {
         File dir=new File(romsDir(),isSnes(coverTarget)?"snes":"nes"); dir.mkdirs();
         File dest=new File(dir,safe(base(coverTarget)+" (parcheado)"+ext));
         try(OutputStream o=new FileOutputStream(dest)){o.write(out);}
+        if(!lastImported.contains(dest.getName())) lastImported.add(dest.getName());
         coverTarget=null; Extras.unlock(this,"patch");
         toast("ROM parcheada creada: "+dest.getName()+" (original intacta)");
     }
@@ -506,5 +661,6 @@ public class MainActivity extends Activity {
         }catch(Exception ignored){}
         return n;
     }
-    @Override protected void onResume(){ super.onResume(); if(list!=null)refresh(); }
+    @Override protected void onResume(){ super.onResume();
+        if(list!=null){ refresh(); scrollToHighlight(); } }
 }

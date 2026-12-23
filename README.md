@@ -1,7 +1,7 @@
 # 🍊 Orange NES+SNES
 
 Una sola APK Android con **NES y SNES**, de **zakponeck** (vargvikernes05@gmail.com).
-Créditos también en la app: botón **⚙ Ajustes** en la pantalla principal.
+Créditos también en la app: barra lateral **☰** → **⚙ Ajustes y créditos**.
 
 - **NES:** núcleo libre **FCEUmm** (libretro), GPL-2.0 — https://github.com/libretro/libretro-fceumm
 - **SNES:** núcleo libre **bsnes-mercury** (libretro), GPL-3.0 — https://github.com/libretro/bsnes-mercury
@@ -31,6 +31,14 @@ Créditos también en la app: botón **⚙ Ajustes** en la pantalla principal.
   a segundo plano se pausa emulación y audio; pantalla encendida jugando),
   dibujo sin asignaciones por fotograma (controles, shaders, viñeta),
   SELECT/START con texto que cabe siempre y controles recolocados al rotar.
+- **v1.4.0 (diseño compacto premium):** biblioteca arriba desde que abre,
+  barra lateral deslizable **☰** (botón o gesto desde el borde izquierdo;
+  Biblioteca, Importar, Escanear, Sync, Estadísticas, Logros y Ajustes),
+  botones compactos, sin cuadros naranjas (grafito/lavanda, acento lavanda
+  en controles; la skin «Naranja» sigue como opción), filas compactas con
+  botón ▶ a la derecha. Al importar ROMs/ZIP, escanear carpeta o crear una
+  ROM parcheada se limpia filtro/búsqueda, la ROM queda resaltada como
+  «recién importada» y la lista se desplaza hasta ella para que se vea.
 - APK universal: arm64-v8a, armeabi-v7a, x86_64 y x86. Android 7+.
 - **GitHub Actions:** workflow activo en `.github/workflows/build.yml`;
   compila el APK firmado en cada push a `main` y lo sube como artefacto.
