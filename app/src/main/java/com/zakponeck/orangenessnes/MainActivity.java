@@ -45,6 +45,8 @@ public class MainActivity extends Activity {
         java.util.concurrent.Executors.newFixedThreadPool(2);
     final Set<String> coverLoading=Collections.synchronizedSet(new HashSet<>());
     int refreshGen=0; boolean firstLoad=true, firstResume=true; Runnable pendingFilter;
+    volatile boolean scanCancel=false; volatile int scanSeen=0, scanImported=0, scanErrors=0;
+    AlertDialog scanDialog; TextView scanProgress;
 
     int dp(float v){ return Math.round(v*getResources().getDisplayMetrics().density); }
     File romsDir(){ File f=new File(getFilesDir(),"roms"); f.mkdirs(); return f; }
@@ -721,8 +723,13 @@ public class MainActivity extends Activity {
         super.onActivityResult(req,res,data);
         if(res!=RESULT_OK||data==null)return;
         try{
-            if(req==REQ_SCAN){ lastImported.clear(); scanTree(data.getData());
-                showImported(); return; }
+            if(req==REQ_SCAN){ Uri tree=data.getData();
+                if(tree==null){ toast("No se eligió carpeta"); refresh(); return; }
+                int flags=data.getFlags()&(Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    |Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+                try{ getContentResolver().takePersistableUriPermission(tree,flags); }
+                catch(Exception ignored){}
+                lastImported.clear(); scanTreeAsync(tree); return; }
             if(req==REQ_EXPORT){
                 try(OutputStream o=getContentResolver().openOutputStream(data.getData())){
                     if(coverTarget!=null&&coverTarget.getName().endsWith(".sav")){
@@ -877,29 +884,77 @@ public class MainActivity extends Activity {
         }
         coverTarget=null;
     }
-    void scanTree(Uri tree){
-        String docId=DocumentsContract.getTreeDocumentId(tree);
-        int n=scanDoc(tree,docId,0);
-        toast("Escaneo: "+n+" ROMs importadas");
+    void scanTreeAsync(Uri tree){
+        setDrawer(false,false); // biblioteca visible detrás: nunca pantalla negra
+        scanCancel=false; scanSeen=0; scanImported=0; scanErrors=0;
+        LinearLayout box=new LinearLayout(this); box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(22),dp(18),dp(22),dp(10));
+        box.setBackground(roundBg(Color.rgb(27,25,37),Color.rgb(90,72,40)));
+        box.addView(label("🔎 Escaneando carpeta…",18,Color.WHITE,true));
+        ProgressBar bar=new ProgressBar(this); bar.setIndeterminate(true);
+        LinearLayout.LayoutParams blp=new LinearLayout.LayoutParams(-1,dp(28));
+        blp.setMargins(0,dp(12),0,dp(8)); box.addView(bar,blp);
+        scanProgress=label("Buscando ROMs NES/SNES…",14,Color.rgb(205,200,222),false);
+        box.addView(scanProgress);
+        Button cancel=btn("Cancelar escaneo",v->{ scanCancel=true;
+            if(scanProgress!=null)scanProgress.setText("Cancelando…"); });
+        LinearLayout.LayoutParams clp=new LinearLayout.LayoutParams(-1,dp(48));
+        clp.setMargins(0,dp(14),0,0); cancel.setLayoutParams(clp); box.addView(cancel);
+        scanDialog=new AlertDialog.Builder(this).setView(box).setCancelable(false).create();
+        scanDialog.show();
+        if(scanDialog.getWindow()!=null)
+            scanDialog.getWindow().setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+        final long deadline=System.currentTimeMillis()+180000; // 3 min máximo
+        new Thread(()->{
+            String error=null;
+            try{
+                String docId=DocumentsContract.getTreeDocumentId(tree);
+                scanDoc(tree,docId,0,deadline);
+            }catch(Exception e){ error=e.getMessage(); }
+            final String err=error;
+            runOnUiThread(()->{
+                if(scanDialog!=null&&scanDialog.isShowing())scanDialog.dismiss();
+                scanDialog=null;
+                if(isFinishing())return;
+                if(scanCancel) toast("Escaneo cancelado · "+scanImported+" ROMs importadas");
+                else if(System.currentTimeMillis()>deadline)
+                    toast("Escaneo detenido por tiempo (3 min) · "+scanImported+" importadas · revisa la carpeta");
+                else if(err!=null) toast("Error escaneando carpeta: "+err);
+                else toast("Escaneo: "+scanImported+" ROMs importadas"
+                    +(scanErrors>0?" · "+scanErrors+" archivos con error":""));
+                if(scanImported>0) showImported(); else refresh();
+            });
+        },"orange-scan").start();
     }
-    int scanDoc(Uri tree,String docId,int depth){
-        if(depth>6)return 0; int n=0;
+    void scanDoc(Uri tree,String docId,int depth,long deadline){
+        if(depth>6||scanCancel||System.currentTimeMillis()>deadline)return;
         Uri children=DocumentsContract.buildChildDocumentsUriUsingTree(tree,docId);
         try(Cursor c=getContentResolver().query(children,
             new String[]{DocumentsContract.Document.COLUMN_DOCUMENT_ID,
                          DocumentsContract.Document.COLUMN_DISPLAY_NAME,
                          DocumentsContract.Document.COLUMN_MIME_TYPE},null,null,null)){
-            if(c==null)return 0;
+            if(c==null){ scanErrors++; return; }
             while(c.moveToNext()){
+                if(scanCancel||System.currentTimeMillis()>deadline)return;
                 String id=c.getString(0), name=c.getString(1), mime=c.getString(2);
-                if(DocumentsContract.Document.MIME_TYPE_DIR.equals(mime)) n+=scanDoc(tree,id,depth+1);
-                else if(name!=null&&(isRom(name)||isMsuFile(name)||name.toLowerCase(Locale.ROOT).endsWith(".zip")||isImage(name))){
+                if(DocumentsContract.Document.MIME_TYPE_DIR.equals(mime))
+                    scanDoc(tree,id,depth+1,deadline);
+                else if(name!=null&&(isRom(name)||isMsuFile(name)
+                        ||name.toLowerCase(Locale.ROOT).endsWith(".zip"))){
+                    // Solo ROMs/MSU/ZIP: decodificar cada imagen de la carpeta
+                    // en el escaneo era lento y podía congelar la pantalla.
+                    scanSeen++;
+                    if(scanSeen%5==0||scanSeen<5){
+                        final int seen=scanSeen, imp=scanImported; final String nm=name;
+                        runOnUiThread(()->{ if(scanProgress!=null)
+                            scanProgress.setText("Revisados "+seen+" · importadas "+imp+"\n"+nm); });
+                    }
                     Uri doc=DocumentsContract.buildDocumentUriUsingTree(tree,id);
-                    try{ n+=importUri(doc); }catch(Exception ignored){}
+                    try{ scanImported+=importUri(doc); }
+                    catch(Exception e){ scanErrors++; }
                 }
             }
-        }catch(Exception ignored){}
-        return n;
+        }catch(Exception e){ scanErrors++; }
     }
     @Override protected void onResume(){ super.onResume();
         if(firstResume){ firstResume=false; return; } // onCreate ya carga la biblioteca
