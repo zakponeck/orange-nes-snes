@@ -13,6 +13,7 @@ import android.util.Base64;
 import android.provider.*;
 import android.text.*;
 import android.view.*;
+import android.view.inputmethod.EditorInfo;
 import android.widget.*;
 import java.io.*;
 import java.net.*;
@@ -28,7 +29,7 @@ public class MainActivity extends Activity {
     EditText search; ListView list; TextView status; SharedPreferences prefs;
     BaseAdapter adapter; final List<Button> chipBtns=new ArrayList<>();
     // Barra lateral deslizable compacta + ROM recien importada visible
-    Shell shell; LinearLayout drawer; View scrim; boolean drawerOpen=false; int drawerW;
+    Shell shell; LinearLayout drawer, contentRoot; View scrim; boolean drawerOpen=false; int drawerW;
     final List<String> lastImported=new ArrayList<>(); String highlightName=null;
     // Carátulas en caché (antes se decodificaba/creaba un bitmap 300x380 por fila y por refresco)
     final LruCache<String,Bitmap> coverCache=new LruCache<String,Bitmap>(8*1024*1024){
@@ -49,7 +50,7 @@ public class MainActivity extends Activity {
         @Override public boolean onInterceptTouchEvent(MotionEvent e){
             if(e.getActionMasked()==MotionEvent.ACTION_DOWN){
                 downX=e.getX(); downY=e.getY(); dragging=false;
-                fromEdge=(!drawerOpen&&downX<dp(26))||(drawerOpen&&downX<drawerW);
+                fromEdge=(!drawerOpen&&downX<dp(26))||drawerOpen;
             } else if(e.getActionMasked()==MotionEvent.ACTION_MOVE&&fromEdge){
                 float dx=e.getX()-downX, dy=e.getY()-downY;
                 if(Math.abs(dx)>dp(14)&&Math.abs(dx)>Math.abs(dy)*1.4f
@@ -65,8 +66,9 @@ public class MainActivity extends Activity {
                 float base=drawerOpen?0:-drawerW;
                 float tx=Math.max(-drawerW,Math.min(0,base+dx));
                 drawer.setVisibility(View.VISIBLE); drawer.setTranslationX(tx);
+                if(contentRoot!=null) contentRoot.setTranslationX(drawerW+tx);
                 scrim.setVisibility(View.VISIBLE);
-                scrim.setAlpha(0.55f*(1f+tx/(float)drawerW));
+                scrim.setAlpha(0.22f*(1f+tx/(float)drawerW));
                 return true;
             }
             if(e.getActionMasked()==MotionEvent.ACTION_UP
@@ -80,14 +82,17 @@ public class MainActivity extends Activity {
     void setDrawer(boolean open,boolean animate){
         drawerOpen=open;
         if(open){ drawer.setVisibility(View.VISIBLE); scrim.setVisibility(View.VISIBLE); }
-        float tx=open?0:-drawerW, alpha=open?0.55f:0f;
+        float tx=open?0:-drawerW, alpha=open?0.22f:0f;
         if(animate){
             drawer.animate().translationX(tx).setDuration(220).withEndAction(()->{
                 if(!drawerOpen){ drawer.setVisibility(View.INVISIBLE);
                     scrim.setVisibility(View.GONE); } }).start();
             scrim.animate().alpha(alpha).setDuration(220).start();
+            if(contentRoot!=null) contentRoot.animate()
+                .translationX(open?drawerW:0).setDuration(220).start();
         } else {
             drawer.setTranslationX(tx); scrim.setAlpha(alpha);
+            if(contentRoot!=null) contentRoot.setTranslationX(open?drawerW:0);
             drawer.setVisibility(open?View.VISIBLE:View.INVISIBLE);
             scrim.setVisibility(open?View.VISIBLE:View.GONE);
         }
@@ -116,9 +121,10 @@ public class MainActivity extends Activity {
 
     @Override protected void onCreate(Bundle b){
         super.onCreate(b); prefs=getSharedPreferences("orange",MODE_PRIVATE);
-        drawerW=dp(248);
+        drawerW=dp(232);
         shell=new Shell(this); shell.setBackgroundColor(Color.rgb(18,17,24));
-        LinearLayout root=new LinearLayout(this); root.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout root=new LinearLayout(this); contentRoot=root;
+        root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(Color.rgb(18,17,24));
         root.setPadding(dp(14),dp(10),dp(14),dp(8));
         shell.addView(root,new FrameLayout.LayoutParams(-1,-1));
@@ -134,35 +140,9 @@ public class MainActivity extends Activity {
         LinearLayout titles=new LinearLayout(this); titles.setOrientation(LinearLayout.VERTICAL);
         titles.setPadding(dp(10),0,dp(8),0);
         titles.addView(label("Orange NES+SNES",19,Color.WHITE,true));
-        titles.addView(label("Biblioteca · FCEUmm / bsnes-mercury",11,Color.rgb(165,159,188),false));
+        titles.addView(label("Biblioteca · menú en ☰",11,Color.rgb(165,159,188),false));
         top.addView(titles,new LinearLayout.LayoutParams(0,-2,1));
-        Button imp=new Button(this); imp.setText("＋ ROMs"); imp.setAllCaps(false);
-        imp.setTextSize(14); imp.setTypeface(Typeface.DEFAULT_BOLD);
-        imp.setMinHeight(dp(40)); imp.setPadding(dp(14),0,dp(14),0);
-        imp.setContentDescription("Importar ROMs");
-        imp.setBackground(roundBg(Color.rgb(236,234,244),Color.rgb(236,234,244)));
-        imp.setTextColor(Color.rgb(24,22,34));
-        imp.setOnClickListener(v->pick(REQ_IMPORT,true));
-        top.addView(imp,new LinearLayout.LayoutParams(-2,dp(40)));
         root.addView(top);
-        search=new EditText(this); search.setHint("Buscar en tu biblioteca…");
-        search.setTextColor(Color.WHITE); search.setHintTextColor(Color.rgb(140,134,165));
-        search.setTextSize(15); search.setMinHeight(dp(44)); search.setSingleLine(true);
-        search.setPadding(dp(14),0,dp(14),0);
-        search.setBackground(roundBg(Color.rgb(30,28,41),Color.rgb(58,54,77)));
-        search.setContentDescription("Buscar juego");
-        search.addTextChangedListener(new TextWatcher(){
-            public void beforeTextChanged(CharSequence s,int a,int b,int c){}
-            public void onTextChanged(CharSequence s,int a,int b,int c){ applyFilter(); }
-            public void afterTextChanged(Editable s){} });
-        LinearLayout.LayoutParams slp=new LinearLayout.LayoutParams(-1,dp(44));
-        slp.setMargins(0,dp(10),0,dp(8)); root.addView(search,slp);
-        HorizontalScrollView hsv=new HorizontalScrollView(this);
-        hsv.setHorizontalScrollBarEnabled(false);
-        LinearLayout chips=new LinearLayout(this); chips.setOrientation(LinearLayout.HORIZONTAL);
-        for(String f:new String[]{"Todos","NES","SNES","★ Favoritos"}){
-            Button c=btn(f,v->{filter=f; applyFilter();}); chipBtns.add(c); chips.addView(c); }
-        hsv.addView(chips); root.addView(hsv);
         status=new TextView(this); status.setTextColor(Color.rgb(165,159,188));
         status.setTextSize(12); status.setPadding(dp(2),dp(6),dp(2),dp(6)); root.addView(status);
         list=new ListView(this); list.setDividerHeight(dp(8));
@@ -185,6 +165,36 @@ public class MainActivity extends Activity {
         View div=new View(this); div.setBackgroundColor(Color.rgb(58,54,77));
         LinearLayout.LayoutParams dlp=new LinearLayout.LayoutParams(-1,dp(1));
         dlp.setMargins(0,dp(14),0,dp(10)); drawer.addView(div,dlp);
+        search=new EditText(this); search.setHint("Buscar juego…");
+        search.setTextColor(Color.WHITE); search.setHintTextColor(Color.rgb(140,134,165));
+        search.setTextSize(15); search.setMinHeight(dp(44)); search.setSingleLine(true);
+        search.setPadding(dp(14),0,dp(14),0);
+        search.setBackground(roundBg(Color.rgb(35,32,46),Color.rgb(58,54,77)));
+        search.setContentDescription("Buscar juego");
+        search.setImeOptions(EditorInfo.IME_ACTION_SEARCH);
+        search.setOnEditorActionListener((v,a,e)->{ setDrawer(false,true); return true; });
+        search.addTextChangedListener(new TextWatcher(){
+            public void beforeTextChanged(CharSequence s,int a,int b,int c){}
+            public void onTextChanged(CharSequence s,int a,int b,int c){ applyFilter(); }
+            public void afterTextChanged(Editable s){} });
+        LinearLayout.LayoutParams slp=new LinearLayout.LayoutParams(-1,dp(44));
+        slp.setMargins(0,dp(2),0,dp(8)); drawer.addView(search,slp);
+        String[][] chipRows={{"Todos","NES"},{"SNES","★ Favoritos"}};
+        for(String[] rowNames:chipRows){
+            LinearLayout chipRow=new LinearLayout(this);
+            chipRow.setOrientation(LinearLayout.HORIZONTAL);
+            for(String f:rowNames){
+                Button c=btn(f,v->{filter=f; applyFilter(); setDrawer(false,true);});
+                chipBtns.add(c);
+                LinearLayout.LayoutParams clp=new LinearLayout.LayoutParams(0,dp(38),1);
+                clp.setMargins(dp(3),dp(2),dp(3),dp(2)); c.setLayoutParams(clp);
+                chipRow.addView(c);
+            }
+            drawer.addView(chipRow);
+        }
+        View div2=new View(this); div2.setBackgroundColor(Color.rgb(58,54,77));
+        LinearLayout.LayoutParams d2lp=new LinearLayout.LayoutParams(-1,dp(1));
+        d2lp.setMargins(0,dp(10),0,dp(8)); drawer.addView(div2,d2lp);
         drawer.addView(drawerItem("▦  Biblioteca",()->{}));
         drawer.addView(drawerItem("＋  Importar ROMs",()->pick(REQ_IMPORT,true)));
         drawer.addView(drawerItem("🔎  Escanear carpeta / SD",()->
@@ -254,7 +264,7 @@ public class MainActivity extends Activity {
         String[] names={"Todos","NES","SNES","★ Favoritos"};
         for(int i=0;i<chipBtns.size()&&i<names.length;i++) styleBtn(chipBtns.get(i),filter.equals(names[i]));
         status.setText(games.isEmpty()
-            ? "Sin juegos todavía · toca ＋ ROMs para importar tus copias (NES/SNES, también en ZIP)"
+            ? "Sin juegos todavía · abre ☰ → Importar ROMs (NES/SNES, también en ZIP)"
             : shown.isEmpty() ? "Ningún juego coincide con «"+filter+"» / la búsqueda"
             : shown.size()+" juego"+(shown.size()==1?"":"s")+" · "+filter+" · toca para jugar, mantén para opciones");
         if(adapter!=null)adapter.notifyDataSetChanged();
@@ -365,7 +375,7 @@ public class MainActivity extends Activity {
     }
     void settings(){
         new AlertDialog.Builder(this).setTitle("⚙ Ajustes")
-            .setMessage("Orange NES+SNES v1.4.0\nCréditos: zakponeck\nvargvikernes05@gmail.com\n\n"+
+            .setMessage("Orange NES+SNES v1.4.1\nCréditos: zakponeck\nvargvikernes05@gmail.com\n\n"+
             "NES: FCEUmm (libretro), GPL-2.0.\nSNES: bsnes-mercury (libretro), GPL-3.0.\n"+
             "Puente libretro propio. Licencias completas dentro del APK (assets).\n\n"+
             "APK universal: arm64-v8a, armeabi-v7a, x86_64 y x86. Android 7+.\n"+

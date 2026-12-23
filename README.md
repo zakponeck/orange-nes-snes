@@ -39,6 +39,12 @@ Créditos también en la app: barra lateral **☰** → **⚙ Ajustes y crédito
   botón ▶ a la derecha. Al importar ROMs/ZIP, escanear carpeta o crear una
   ROM parcheada se limpia filtro/búsqueda, la ROM queda resaltada como
   «recién importada» y la lista se desplaza hasta ella para que se vea.
+- **v1.4.1 (ajuste de menú):** todo el menú vive en la barra lateral
+  deslizable ☰ (buscar, filtros Todos/NES/SNES/★, importar, escanear, Sync,
+  Estadísticas, Logros y Ajustes); arriba solo queda la barra compacta y la
+  biblioteca con sus portadas. La barra empuja la biblioteca al abrirse, así
+  no tapa las portadas, y se cierra al elegir una opción/filtro, al buscar,
+  deslizando, tocando fuera o con Atrás.
 - APK universal: arm64-v8a, armeabi-v7a, x86_64 y x86. Android 7+.
 - **GitHub Actions:** workflow activo en `.github/workflows/build.yml`;
   compila el APK firmado en cada push a `main` y lo sube como artefacto.
