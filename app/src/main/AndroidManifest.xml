@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="com.zakponeck.orangenessnes" android:versionCode="9" android:versionName="1.5.0">
+    package="com.zakponeck.orangenessnes" android:versionCode="10" android:versionName="1.5.1">
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
@@ -9,8 +9,9 @@
     <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="35" />
     <application android:label="Orange NES+SNES" android:icon="@drawable/ic_launcher"
         android:allowBackup="true" android:hardwareAccelerated="true"
-        android:theme="@android:style/Theme.Material.NoActionBar">
-        <activity android:name=".MainActivity" android:exported="true"
+        android:banner="@drawable/ic_launcher" android:resizeableActivity="true"
+        android:theme="@style/OrangeTheme">
+        <activity android:name=".MainActivity" android:exported="true" android:windowSoftInputMode="adjustResize"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density|keyboardHidden">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

@@ -21,7 +21,7 @@ public class EmulatorActivity extends Activity {
     int insetL,insetT,insetR,insetB; // zona segura: los controles nunca quedan bajo barras/corte
     final Map<String,PadView> pad=new LinkedHashMap<>();
     final Deque<byte[]> rewind=new ArrayDeque<>();
-    int frameCount; AudioTrack audio; Thread gameThread;
+    int frameCount; AudioTrack audio; Thread gameThread,audioThread; Vibrator vibrator; float padSize=1f;
     int volume=100, skin=0, shader=0; // por juego: volumen 0-100, skin, shader
     static final String[] SKINS={"Clásica","Naranja","Neón","Retro","Monocromo","Cristal naranja","Carbono","Océano","Sakura","AMOLED"};
     static final String[] SHADERS={"Sin shader","CRT","LCD","Scanlines","Saturado","Viñeta"};
@@ -158,11 +158,11 @@ public class EmulatorActivity extends Activity {
             btn.setTag(new float[]{x,y,sc,d.id});
             pad.put(d.name,btn); root.addView(btn);
         }
-        root.post(this::layoutPad);
+        padSize=prefs.getFloat("pad_size",1f); root.post(this::layoutPad);
     }
     void layoutPad(){
         int W=root.getWidth(),H=root.getHeight(); if(W==0)return;
-        float global=prefs.getFloat("pad_size",1f);
+        float global=padSize;
         for(Map.Entry<String,PadView> e:pad.entrySet()){
             PadView btn=e.getValue(); float[] t=(float[])btn.getTag();
             // mínimo táctil 48dp aunque el usuario reduzca el tamaño visual
@@ -301,9 +301,9 @@ public class EmulatorActivity extends Activity {
         }
         void setDirs(boolean up,boolean down,boolean left,boolean right){
             int[] ids={Native.UP,Native.DOWN,Native.LEFT,Native.RIGHT};
-            boolean[] now={up,down,left,right};
-            for(int i=0;i<4;i++) if(dirs[i]!=now[i]){dirs[i]=now[i];setBtn(ids[i],now[i]);}
-            invalidate();
+            boolean[] now={up,down,left,right}; boolean changed=false;
+            for(int i=0;i<4;i++) if(dirs[i]!=now[i]){dirs[i]=now[i];setBtn(ids[i],now[i]);changed=true;}
+            if(changed)invalidate(); // sin redibujar en cada MOVE si la dirección no cambió
         }
         @Override public boolean onTouchEvent(MotionEvent ev){
             if(editMode) return editTouch(def,this,ev);
@@ -354,8 +354,8 @@ public class EmulatorActivity extends Activity {
     void savePad(Def d,float[] t){ prefs.edit()
         .putFloat(key()+"_x_"+d.name,t[0]).putFloat(key()+"_y_"+d.name,t[1])
         .putFloat(key()+"_s_"+d.name,t[2]).apply(); }
-    void vibrate(){ Vibrator v=(Vibrator)getSystemService(VIBRATOR_SERVICE);
-        if(v!=null)v.vibrate(VibrationEffect.createOneShot(15,VibrationEffect.DEFAULT_AMPLITUDE)); }
+    void vibrate(){ if(vibrator==null)vibrator=(Vibrator)getSystemService(VIBRATOR_SERVICE);
+        if(vibrator!=null)vibrator.vibrate(VibrationEffect.createOneShot(15,VibrationEffect.DEFAULT_AMPLITUDE)); }
 
     void startGame(){
         gameThread=new Thread(()->{
@@ -368,9 +368,9 @@ public class EmulatorActivity extends Activity {
                     if(speed>=2)Native.runFrame();
                     if(speed>=4){Native.runFrame();Native.runFrame();}
                     frameCount++;
-                    if(frameCount%120==0){
+                    if(frameCount%180==0){ // rewind cada 3 s: menos tirones al serializar
                         byte[] s=Native.serialize();
-                        if(s!=null){ rewind.addLast(s); while(rewind.size()>15)rewind.removeFirst(); }
+                        if(s!=null){ rewind.addLast(s); while(rewind.size()>10)rewind.removeFirst(); }
                     }
                 }
                 view.postInvalidate();
@@ -392,17 +392,18 @@ public class EmulatorActivity extends Activity {
                 .setEncoding(AudioFormat.ENCODING_PCM_16BIT).build())
             .setBufferSizeInBytes(Math.max(min,16384)).build();
         audio.play();
-        new Thread(()->{ short[] buf=new short[4096];
+        audioThread=new Thread(()->{ short[] buf=new short[4096];
             while(running){ if(paused){ try{Thread.sleep(60);}catch(Exception ignored){} continue; }
                 int n=Native.drainAudio(buf);
                 if(n>0&&!muted){ if(volume<100)for(int i=0;i<n;i++)buf[i]=(short)(buf[i]*volume/100);
                     audio.write(buf,0,n); }
                 else try{Thread.sleep(8);}catch(Exception ignored){} }
-        }).start();
+        }); audioThread.start();
     }
     class GameView extends View{
         final ByteBuffer buf=ByteBuffer.allocateDirect(2048*2048*2).order(ByteOrder.nativeOrder());
         final Paint framePaint=new Paint(); // reutilizado: sin asignaciones por fotograma
+        final Paint crossPaint=new Paint(Paint.ANTI_ALIAS_FLAG);
         final RectF dest=new RectF();
         final ColorMatrixColorFilter satFilter; // creado una vez, no por fotograma
         Bitmap bmp; int bw,bh;
@@ -422,7 +423,7 @@ public class EmulatorActivity extends Activity {
             dest.set(x,y,x+dw,y+dh);
             cv.drawBitmap(bmp,null,dest,p);
             if(peripheral==2){ // mira Zapper / Super Scope
-                Paint cp=new Paint(Paint.ANTI_ALIAS_FLAG);
+                Paint cp=crossPaint;
                 cp.setColor(aiming?Color.YELLOW:Color.argb(200,255,255,255));
                 cp.setStyle(Paint.Style.STROKE); cp.setStrokeWidth(dp(2));
                 float cx=x+aimX*dw, cy=y+aimY*dh, r=dp(16);
@@ -466,27 +467,36 @@ public class EmulatorActivity extends Activity {
         view.postInvalidate();
     }
     final Paint shaderPaint=new Paint();
-    RadialGradient vignette; float vigW,vigH;
+    Bitmap shaderBmp; int shaderBmpW,shaderBmpH,shaderBmpKind=-1;
     void drawShader(Canvas cv,float x,float y,float dw,float dh){
         if(shader==0||shader==4)return;
-        Paint sp=shaderPaint; sp.reset();
-        if(shader==1||shader==3){ // CRT / scanlines
-            sp.setColor(Color.argb(shader==1?70:100,0,0,0));
-            float step=Math.max(3,dh/120f);
-            for(float yy=y;yy<y+dh;yy+=step)cv.drawRect(x,yy,x+dw,yy+step/2,sp);
-            if(shader==1){ sp.setColor(Color.argb(28,255,0,80));
-                for(float xx=x;xx<x+dw;xx+=6)cv.drawRect(xx,y,xx+2,y+dh,sp); }
-        } else if(shader==2){ // LCD rejilla
-            sp.setColor(Color.argb(60,0,0,0));
-            float sx=Math.max(3,dw/160f), sy=Math.max(3,dh/144f);
-            for(float xx=x;xx<x+dw;xx+=sx)cv.drawRect(xx,y,xx+1,y+dh,sp);
-            for(float yy=y;yy<y+dh;yy+=sy)cv.drawRect(x,yy,x+dw,yy+1,sp);
-        } else if(shader==5){ // viñeta (gradiente en caché, no por fotograma)
-            if(vignette==null||vigW!=dw||vigH!=dh){ vigW=dw; vigH=dh;
-                vignette=new RadialGradient(x+dw/2,y+dh/2,Math.max(dw,dh)*.72f,
-                    Color.TRANSPARENT,Color.argb(170,0,0,0),Shader.TileMode.CLAMP); }
-            sp.setShader(vignette); cv.drawRect(x,y,x+dw,y+dh,sp);
+        int iw=Math.max(1,Math.round(dw)), ih=Math.max(1,Math.round(dh));
+        // Overlay pre-renderizado una vez por tamaño/shader (antes: cientos de
+        // rectángulos por fotograma en CRT/LCD/scanlines = tirones y batería)
+        if(shaderBmp==null||shaderBmpW!=iw||shaderBmpH!=ih||shaderBmpKind!=shader){
+            if(shaderBmp!=null)shaderBmp.recycle();
+            shaderBmp=Bitmap.createBitmap(iw,ih,Bitmap.Config.ARGB_8888);
+            shaderBmpW=iw; shaderBmpH=ih; shaderBmpKind=shader;
+            Canvas oc=new Canvas(shaderBmp); Paint sp=new Paint();
+            if(shader==1||shader==3){ // CRT / scanlines
+                sp.setColor(Color.argb(shader==1?70:100,0,0,0));
+                float step=Math.max(3,ih/120f);
+                for(float yy=0;yy<ih;yy+=step)oc.drawRect(0,yy,iw,yy+step/2,sp);
+                if(shader==1){ sp.setColor(Color.argb(28,255,0,80));
+                    for(float xx=0;xx<iw;xx+=6)oc.drawRect(xx,0,xx+2,ih,sp); }
+            } else if(shader==2){ // LCD rejilla
+                sp.setColor(Color.argb(60,0,0,0));
+                float sx=Math.max(3,iw/160f), sy=Math.max(3,ih/144f);
+                for(float xx=0;xx<iw;xx+=sx)oc.drawRect(xx,0,xx+1,ih,sp);
+                for(float yy=0;yy<ih;yy+=sy)oc.drawRect(0,yy,iw,yy+1,sp);
+            } else if(shader==5){ // viñeta
+                sp.setShader(new RadialGradient(iw/2f,ih/2f,Math.max(iw,ih)*.72f,
+                    Color.TRANSPARENT,Color.argb(170,0,0,0),Shader.TileMode.CLAMP));
+                oc.drawRect(0,0,iw,ih,sp);
+            }
         }
+        shaderPaint.reset();
+        cv.drawBitmap(shaderBmp,x,y,shaderPaint);
     }
     void menu(){
         String[] items={"💾 Guardar estado","📂 Cargar estado","↶ Rewind (30 s)","🎮 Editar controles",
@@ -616,6 +626,7 @@ public class EmulatorActivity extends Activity {
         long lastSync=0;
         while(mpMode!=0&&running){
             try{
+                if(paused){ Thread.sleep(200); continue; } // fondo: sin red ni batería
                 if(mpMode==2&&mpPeer!=null)mpSend(new byte[]{'H'});
                 int m=localMask();
                 mpSend(new byte[]{'I',(byte)(m&0xff),(byte)((m>>8)&0xff)});
@@ -643,6 +654,7 @@ public class EmulatorActivity extends Activity {
         byte[] buf=new byte[2048];
         while(mpMode!=0&&running){
             try{
+                if(paused){ Thread.sleep(200); continue; }
                 DatagramPacket pkt=new DatagramPacket(buf,buf.length);
                 mpSock.receive(pkt);
                 if(mpMode==1&&mpPeer==null){
@@ -837,11 +849,13 @@ public class EmulatorActivity extends Activity {
     }
     @Override protected void onResume(){
         super.onResume(); paused=false; startedAt=System.currentTimeMillis();
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         if(audio!=null)try{audio.play();}catch(Exception ignored){}
         layoutPad();
     }
     @Override protected void onPause(){
         super.onPause(); paused=true; // no emular/sonar en segundo plano
+        getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         if(audio!=null)try{audio.pause();}catch(Exception ignored){}
         saveRam();
         long t=prefs.getLong("time_"+rom.getName(),0)+(System.currentTimeMillis()-startedAt);
@@ -852,9 +866,12 @@ public class EmulatorActivity extends Activity {
         if(totalAll>=3600000)Extras.unlock(this,"hour");
     }
     @Override protected void onDestroy(){
-        running=false; if(mpMode!=0)stopMp(); saveRam();
+        running=false; paused=true; if(mpMode!=0)stopMp();
+        try{ if(gameThread!=null)gameThread.join(400); }catch(Exception ignored){}
+        try{ if(audioThread!=null)audioThread.join(400); }catch(Exception ignored){}
+        saveRam(); // con los hilos detenidos: nadie toca el núcleo al descargar
         synchronized(LOCK){Native.unload();}
-        if(audio!=null){audio.stop();audio.release();}
+        if(audio!=null){try{audio.stop();}catch(Exception ignored){} audio.release();}
         super.onDestroy();
     }
     @Override public void onConfigurationChanged(android.content.res.Configuration c){

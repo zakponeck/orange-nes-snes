@@ -67,3 +67,12 @@ Créditos también en la app: barra lateral **☰** → **⚙ Ajustes y crédito
 Formatos: `.nes .fds .unf .unif` y `.sfc .smc .fig .swc .bs` (también dentro de ZIP).
 
 Licencias y créditos: `docs/LICENCIAS.md`.
+- **v1.5.1 (pulido):** biblioteca más fluida (caché de carátulas conservada al
+  volver, metadatos sin tocar disco por fila, fondo de fila reutilizado),
+  barra lateral desplazable y con ancho seguro en pantallas pequeñas/horizontal
+  (sigue empujando la biblioteca, sin tapar portadas), insets con corte de
+  pantalla en la barra, shaders CRT/LCD/scanlines/viñeta pre-renderizados
+  (sin cientos de rectángulos por fotograma), D-pad sin redibujos innecesarios,
+  rewind cada 3 s, multijugador y pantalla encendida solo en primer plano
+  (batería), hilos detenidos antes de descargar el núcleo y diálogos propios
+  Orange redondeados. Créditos zakponeck + vargvikernes05@gmail.com.

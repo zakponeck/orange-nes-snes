@@ -34,6 +34,8 @@ public class MainActivity extends Activity {
     // Carátulas en caché (antes se decodificaba/creaba un bitmap 300x380 por fila y por refresco)
     final LruCache<String,Bitmap> coverCache=new LruCache<String,Bitmap>(8*1024*1024){
         protected int sizeOf(String k,Bitmap b){return b.getByteCount();}};
+    // Metadatos por juego calculados una vez por refresco (antes: disco en cada fila al hacer scroll)
+    final Map<String,String> metaCache=new HashMap<>();
 
     int dp(float v){ return Math.round(v*getResources().getDisplayMetrics().density); }
     File romsDir(){ File f=new File(getFilesDir(),"roms"); f.mkdirs(); return f; }
@@ -121,7 +123,7 @@ public class MainActivity extends Activity {
 
     @Override protected void onCreate(Bundle b){
         super.onCreate(b); prefs=getSharedPreferences("orange",MODE_PRIVATE);
-        drawerW=dp(232);
+        drawerW=Math.min(dp(232),Math.round(getResources().getDisplayMetrics().widthPixels*0.82f));
         shell=new Shell(this); shell.setBackgroundColor(Color.rgb(18,17,24));
         LinearLayout root=new LinearLayout(this); contentRoot=root;
         root.setOrientation(LinearLayout.VERTICAL);
@@ -149,6 +151,7 @@ public class MainActivity extends Activity {
         list.setDivider(new ColorDrawable(Color.TRANSPARENT));
         list.setSelector(new ColorDrawable(Color.TRANSPARENT));
         list.setCacheColorHint(Color.TRANSPARENT); list.setFastScrollEnabled(true);
+        list.setScrollingCacheEnabled(false); list.setClipToPadding(false);
         adapter=makeAdapter(); list.setAdapter(adapter);
         list.setOnItemClickListener((p,v,i,id)->play(shown.get(i)));
         list.setOnItemLongClickListener((p,v,i,id)->{ gameMenu(shown.get(i)); return true; });
@@ -160,11 +163,18 @@ public class MainActivity extends Activity {
         drawer=new LinearLayout(this); drawer.setOrientation(LinearLayout.VERTICAL);
         drawer.setBackgroundColor(Color.rgb(27,25,37)); drawer.setElevation(dp(16));
         drawer.setPadding(dp(16),dp(18),dp(16),dp(14));
-        drawer.addView(label("🍊 Orange",20,Color.WHITE,true));
-        drawer.addView(label("NES+SNES · biblioteca personal",12,Color.rgb(165,159,188),false));
+        // Contenido desplazable: en horizontal caben búsqueda, filtros y todas las opciones
+        ScrollView drawerScroll=new ScrollView(this);
+        drawerScroll.setVerticalScrollBarEnabled(false); drawerScroll.setFillViewport(true);
+        LinearLayout drawerInner=new LinearLayout(this);
+        drawerInner.setOrientation(LinearLayout.VERTICAL);
+        drawerScroll.addView(drawerInner,new ScrollView.LayoutParams(-1,-2));
+        drawer.addView(drawerScroll,new LinearLayout.LayoutParams(-1,0,1));
+        drawerInner.addView(label("🍊 Orange",20,Color.WHITE,true));
+        drawerInner.addView(label("NES+SNES · biblioteca personal",12,Color.rgb(165,159,188),false));
         View div=new View(this); div.setBackgroundColor(Color.rgb(58,54,77));
         LinearLayout.LayoutParams dlp=new LinearLayout.LayoutParams(-1,dp(1));
-        dlp.setMargins(0,dp(14),0,dp(10)); drawer.addView(div,dlp);
+        dlp.setMargins(0,dp(14),0,dp(10)); drawerInner.addView(div,dlp);
         search=new EditText(this); search.setHint("Buscar juego…");
         search.setTextColor(Color.WHITE); search.setHintTextColor(Color.rgb(140,134,165));
         search.setTextSize(15); search.setMinHeight(dp(44)); search.setSingleLine(true);
@@ -178,7 +188,7 @@ public class MainActivity extends Activity {
             public void onTextChanged(CharSequence s,int a,int b,int c){ applyFilter(); }
             public void afterTextChanged(Editable s){} });
         LinearLayout.LayoutParams slp=new LinearLayout.LayoutParams(-1,dp(44));
-        slp.setMargins(0,dp(2),0,dp(8)); drawer.addView(search,slp);
+        slp.setMargins(0,dp(2),0,dp(8)); drawerInner.addView(search,slp);
         String[][] chipRows={{"Todos","NES"},{"SNES","★ Favoritos"}};
         for(String[] rowNames:chipRows){
             LinearLayout chipRow=new LinearLayout(this);
@@ -190,24 +200,24 @@ public class MainActivity extends Activity {
                 clp.setMargins(dp(3),dp(2),dp(3),dp(2)); c.setLayoutParams(clp);
                 chipRow.addView(c);
             }
-            drawer.addView(chipRow);
+            drawerInner.addView(chipRow);
         }
         View div2=new View(this); div2.setBackgroundColor(Color.rgb(58,54,77));
         LinearLayout.LayoutParams d2lp=new LinearLayout.LayoutParams(-1,dp(1));
-        d2lp.setMargins(0,dp(10),0,dp(8)); drawer.addView(div2,d2lp);
-        drawer.addView(drawerItem("▦  Biblioteca",()->{}));
-        drawer.addView(drawerItem("＋  Importar ROMs",()->pick(REQ_IMPORT,true)));
-        drawer.addView(drawerItem("🔎  Escanear carpeta / SD",()->
+        d2lp.setMargins(0,dp(10),0,dp(8)); drawerInner.addView(div2,d2lp);
+        drawerInner.addView(drawerItem("▦  Biblioteca",()->{}));
+        drawerInner.addView(drawerItem("＋  Importar ROMs",()->pick(REQ_IMPORT,true)));
+        drawerInner.addView(drawerItem("🔎  Escanear carpeta / SD",()->
             startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE),REQ_SCAN)));
-        drawer.addView(drawerItem("☁  Sync y respaldo",this::syncDialog));
-        drawer.addView(drawerItem("📊  Estadísticas",()->Extras.showStats(this,games)));
-        drawer.addView(drawerItem("🏅  Logros",()->Extras.showAchievements(this)));
-        drawer.addView(drawerItem("🎯  Periféricos y packs",this::peripheralsInfo));
-        drawer.addView(drawerItem("🏆  RetroAchievements",()->Extras.raConfig(this)));
-        drawer.addView(drawerItem("⚙  Ajustes y créditos",this::settings));
+        drawerInner.addView(drawerItem("☁  Sync y respaldo",this::syncDialog));
+        drawerInner.addView(drawerItem("📊  Estadísticas",()->Extras.showStats(this,games)));
+        drawerInner.addView(drawerItem("🏅  Logros",()->Extras.showAchievements(this)));
+        drawerInner.addView(drawerItem("🎯  Periféricos y packs",this::peripheralsInfo));
+        drawerInner.addView(drawerItem("🏆  RetroAchievements",()->Extras.raConfig(this)));
+        drawerInner.addView(drawerItem("⚙  Ajustes y créditos",this::settings));
         View spacer=new View(this);
-        drawer.addView(spacer,new LinearLayout.LayoutParams(-1,0,1));
-        drawer.addView(label("zakponeck\nvargvikernes05@gmail.com\n"
+        drawerInner.addView(spacer,new LinearLayout.LayoutParams(-1,dp(18)));
+        drawerInner.addView(label("zakponeck\nvargvikernes05@gmail.com\n"
             +"FCEUmm GPL-2.0 · bsnes-mercury GPL-3.0\nSin juegos ni BIOS incluidos",
             11,Color.rgb(140,134,165),false));
         FrameLayout.LayoutParams drlp=new FrameLayout.LayoutParams(drawerW,-1,Gravity.START);
@@ -218,7 +228,7 @@ public class MainActivity extends Activity {
                 dp(10)+in.getSystemWindowInsetTop(),
                 dp(14)+in.getSystemWindowInsetRight(),
                 dp(8)+in.getSystemWindowInsetBottom());
-            drawer.setPadding(dp(16),dp(18)+in.getSystemWindowInsetTop(),
+            drawer.setPadding(dp(16)+in.getSystemWindowInsetLeft(),dp(18)+in.getSystemWindowInsetTop(),
                 dp(16),dp(14)+in.getSystemWindowInsetBottom());
             return in; });
         setContentView(shell); refresh();
@@ -247,9 +257,18 @@ public class MainActivity extends Activity {
         i.setType("*/*"); i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE,multiple);
         startActivityForResult(i,req);
     }
-    void refresh(){ coverCache.evictAll(); // reescanea disco (importar/volver a la app) y luego filtra
+    void refresh(){ // reescanea disco (importar/volver) sin tirar la caché de carátulas
         games.clear(); collect(romsDir());
         Collections.sort(games,(a,b)->a.getName().compareToIgnoreCase(b.getName()));
+        metaCache.clear();
+        for(File f:games){
+            long mins=prefs.getLong("time_"+f.getName(),0)/60000;
+            int states=0; File sd=new File(getFilesDir(),"states/"+base(f));
+            String[] names=sd.isDirectory()?sd.list():null;
+            if(names!=null) for(String s:names) if(s.endsWith(".state")) states++;
+            metaCache.put(f.getAbsolutePath(),system(f)+" · "+(f.length()/1024)+" KB · estados "
+                +states+"/10 · "+mins+" min"+(hasMsu(f)?" · 💿 MSU-1":"")+(hasHdPack(f)?" · 🖼 HD":""));
+        }
         applyFilter();
     }
     void applyFilter(){ // buscar/filtrar NO toca disco: fluido con bibliotecas grandes
@@ -271,7 +290,7 @@ public class MainActivity extends Activity {
             : shown.size()+" juego"+(shown.size()==1?"":"s")+" · "+filter+" · toca para jugar, mantén para opciones");
         if(adapter!=null)adapter.notifyDataSetChanged();
     }
-    static class Holder{ImageView img;TextView name,meta;Button play;LinearLayout row;}
+    static class Holder{ImageView img;TextView name,meta;Button play;LinearLayout row;GradientDrawable bg;}
     BaseAdapter makeAdapter(){
         return new BaseAdapter(){
             public int getCount(){return shown.size();}
@@ -303,18 +322,16 @@ public class MainActivity extends Activity {
                     h.row.setTag(h); v=h.row;
                 } else h=(Holder)v.getTag();
                 boolean fresh=f.getName().equals(highlightName);
-                h.row.setBackground(roundBg(fresh?Color.rgb(52,48,80):Color.rgb(30,28,41),
-                    fresh?Color.rgb(158,148,214):Color.rgb(58,54,77)));
+                if(h.bg==null){ h.bg=new GradientDrawable(); h.bg.setCornerRadius(dp(14));
+                    h.row.setBackground(h.bg); }
+                h.bg.setColor(fresh?Color.rgb(52,48,80):Color.rgb(30,28,41));
+                h.bg.setStroke(dp(1),fresh?Color.rgb(158,148,214):Color.rgb(58,54,77));
                 h.row.setContentDescription(base(f)+", "+system(f));
                 h.img.setImageBitmap(cover(f));
                 h.img.setContentDescription("Carátula de "+base(f));
                 h.name.setText((prefs.getBoolean("fav_"+f.getName(),false)?"★ ":"")+base(f));
-                long mins=prefs.getLong("time_"+f.getName(),0)/60000;
-                int states=0; File sd=new File(getFilesDir(),"states/"+base(f));
-                if(sd.isDirectory()&&sd.list()!=null) for(String s:sd.list()) if(s.endsWith(".state")) states++;
-                h.meta.setText(system(f)+" · "+(f.length()/1024)+" KB · estados "+states+"/10 · "+mins+" min"
-                    +(hasMsu(f)?" · 💿 MSU-1":"")+(hasHdPack(f)?" · 🖼 HD":"")
-                    +(fresh?" · recién importada ✓":""));
+                String meta=metaCache.get(f.getAbsolutePath());
+                h.meta.setText((meta==null?system(f):meta)+(fresh?" · recién importada ✓":""));
                 h.play.setContentDescription("Jugar "+base(f));
                 h.play.setOnClickListener(x->play(f));
                 return v;
@@ -328,9 +345,9 @@ public class MainActivity extends Activity {
                 for(String e:EXT) if(n.endsWith(e)){ games.add(f); break; } } }
     }
     Bitmap cover(File f){
-        String key=f.getAbsolutePath();
-        Bitmap cached=coverCache.get(key); if(cached!=null)return cached;
         File c=new File(getFilesDir(),"covers/"+base(f)+".png");
+        String key=f.getAbsolutePath()+"|"+c.lastModified();
+        Bitmap cached=coverCache.get(key); if(cached!=null)return cached;
         Bitmap b=null;
         if(c.isFile()){
             BitmapFactory.Options o=new BitmapFactory.Options(); o.inJustDecodeBounds=true;
@@ -400,7 +417,7 @@ public class MainActivity extends Activity {
     }
     void settings(){
         new AlertDialog.Builder(this).setTitle("⚙ Ajustes")
-            .setMessage("Orange NES+SNES v1.5.0\nCréditos: zakponeck\nvargvikernes05@gmail.com\n\n"+
+            .setMessage("Orange NES+SNES v"+appVersion()+"\nCréditos: zakponeck\nvargvikernes05@gmail.com\n\n"+
             "NES: FCEUmm (libretro), GPL-2.0.\nSNES: bsnes-mercury (libretro), GPL-3.0.\n"+
             "Puente libretro propio. Licencias completas dentro del APK (assets).\n\n"+
             "APK universal: arm64-v8a, armeabi-v7a, x86_64 y x86. Android 7+.\n"+
@@ -409,6 +426,10 @@ public class MainActivity extends Activity {
             "MSU-1 y HD packs desde el menú del juego en la biblioteca.\n\n"+
             "No incluye juegos, ROMs ni BIOS. Usa solo copias de tus propios cartuchos.")
             .setPositiveButton("OK",null).show();
+    }
+    String appVersion(){
+        try{ return getPackageManager().getPackageInfo(getPackageName(),0).versionName; }
+        catch(Exception e){ return "1.5.1"; }
     }
     void credits(){
         new AlertDialog.Builder(this).setTitle("Créditos")
