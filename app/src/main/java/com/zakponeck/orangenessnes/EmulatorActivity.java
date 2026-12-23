@@ -48,8 +48,8 @@ public class EmulatorActivity extends Activity {
             new Def("D-PAD",-3,.145f,.72f,142,142,2,LAVENDER),
             new Def("B",Native.B,snes?.74f:.73f,.81f,68,68,0,snes?YELLOW:RED),
             new Def("A",Native.A,.885f,.665f,68,68,0,RED),
-            new Def("SELECT",Native.SELECT,.405f,.925f,96,48,1,GREY),
-            new Def("START",Native.START,.575f,.925f,96,48,1,GREY),
+            new Def("SELECT",Native.SELECT,.385f,.925f,88,48,1,GREY),
+            new Def("START",Native.START,.615f,.925f,88,48,1,GREY),
             new Def("☰",-1,.94f,.075f,52,52,3,LAVENDER),
             new Def("↶",-2,.06f,.075f,52,52,3,LAVENDER)));
         if(snes){ d.add(new Def("Y",Native.Y,.595f,.665f,60,60,0,GREEN));
@@ -176,6 +176,9 @@ public class EmulatorActivity extends Activity {
             int h=Math.max(Math.round(dp(48)),Math.round(dp(btn.def.h)*t[2]*global));
             int availW=Math.max(1,W-insetL-insetR), availH=Math.max(1,H-insetT-insetB);
             w=Math.min(w,availW); h=Math.min(h,availH);
+            // SELECT/START nunca se solapan en vertical estrecho.
+            if(btn.def.name.equals("SELECT")||btn.def.name.equals("START"))
+                w=Math.min(w,Math.max(Math.round(dp(48)),Math.round(availW*.21f)));
             FrameLayout.LayoutParams lp=new FrameLayout.LayoutParams(w,h);
             // sin recorte: siempre dentro de la zona segura visible
             lp.leftMargin=clamp(Math.round(t[0]*W-w/2f),insetL,Math.max(insetL,W-insetR-w));

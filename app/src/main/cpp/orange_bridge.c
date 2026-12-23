@@ -1,6 +1,7 @@
 // Orange NES+SNES — puente libretro propio hacia FCEUmm (NES) y bsnes-mercury (SNES).
 #include <jni.h>
 #include <dlfcn.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
@@ -185,8 +186,32 @@ JNIEXPORT jboolean JNICALL Java_com_zakponeck_orangenessnes_Native_loadCore(JNIE
 JNIEXPORT jboolean JNICALL Java_com_zakponeck_orangenessnes_Native_loadGame(JNIEnv* env, jclass cls, jstring path) {
     (void)cls; if (!handle) return JNI_FALSE;
     const char* p = (*env)->GetStringUTFChars(env, path, NULL);
-    struct retro_game_info info = { p, NULL, 0, NULL };
+    // bsnes-mercury declara need_fullpath=false: espera los bytes de la ROM en
+    // info.data/info.size. Pasar solo la ruta cargaba un cartucho vacio y la
+    // pantalla quedaba negra sin sonido. FCEUmm acepta ruta + datos, asi que
+    // se entrega siempre el archivo completo junto a su ruta.
+    uint8_t* rom_data = NULL; size_t rom_size = 0;
+    FILE* rom_file = p ? fopen(p, "rb") : NULL;
+    if (rom_file) {
+        if (fseek(rom_file, 0, SEEK_END) == 0) {
+            long len = ftell(rom_file);
+            if (len > 0 && fseek(rom_file, 0, SEEK_SET) == 0) {
+                rom_data = (uint8_t*)malloc((size_t)len);
+                if (rom_data && fread(rom_data, 1, (size_t)len, rom_file) == (size_t)len)
+                    rom_size = (size_t)len;
+                else { free(rom_data); rom_data = NULL; }
+            }
+        }
+        fclose(rom_file);
+    }
+    if (!rom_data || !rom_size) {
+        (*env)->ReleaseStringUTFChars(env, path, p);
+        return JNI_FALSE;
+    }
+    memset(framebuf, 0, sizeof(framebuf));
+    struct retro_game_info info = { p, rom_data, rom_size, NULL };
     bool ok = R.load_game(&info);
+    free(rom_data);
     (*env)->ReleaseStringUTFChars(env, path, p);
     if (ok) {
         R.set_controller_port_device(0, 1); R.set_controller_port_device(1, 1);

@@ -61,10 +61,12 @@ public class MainActivity extends Activity {
         @Override public boolean onInterceptTouchEvent(MotionEvent e){
             if(e.getActionMasked()==MotionEvent.ACTION_DOWN){
                 downX=e.getX(); downY=e.getY(); dragging=false;
-                fromEdge=(!drawerOpen&&downX<dp(26))||drawerOpen;
+                // Solo el borde izquierdo abre; ningun toque sobre la lista
+                // (incluido el boton Play de la derecha) puede abrirla.
+                fromEdge=(!drawerOpen&&downX<dp(18))||drawerOpen;
             } else if(e.getActionMasked()==MotionEvent.ACTION_MOVE&&fromEdge){
                 float dx=e.getX()-downX, dy=e.getY()-downY;
-                if(Math.abs(dx)>dp(14)&&Math.abs(dx)>Math.abs(dy)*1.4f
+                if(Math.abs(dx)>dp(24)&&Math.abs(dx)>Math.abs(dy)*1.8f
                         &&((!drawerOpen&&dx>0)||(drawerOpen&&dx<0))){
                     dragging=true; return true; }
             }
@@ -183,13 +185,19 @@ public class MainActivity extends Activity {
         list=new ListView(this); list.setDividerHeight(dp(8));
         list.setDivider(new ColorDrawable(Color.TRANSPARENT));
         list.setSelector(new ColorDrawable(Color.TRANSPARENT));
-        list.setCacheColorHint(Color.TRANSPARENT); list.setFastScrollEnabled(true);
+        list.setCacheColorHint(Color.TRANSPARENT);
+        // Sin fast-scroll: su pulgar vive sobre el borde derecho, encima del
+        // boton Play, y al tocarlo la lista saltaba a otros juegos.
+        list.setFastScrollEnabled(false); list.setVerticalScrollBarEnabled(false);
         list.setScrollingCacheEnabled(false); list.setClipToPadding(false);
         list.setSmoothScrollbarEnabled(true); list.setScrollbarFadingEnabled(true);
         list.setOverScrollMode(View.OVER_SCROLL_IF_CONTENT_SCROLLS);
         adapter=makeAdapter(); list.setAdapter(adapter);
-        list.setOnItemClickListener((p,v,i,id)->play(shown.get(i)));
-        list.setOnItemLongClickListener((p,v,i,id)->{ gameMenu(shown.get(i)); return true; });
+        list.setOnItemClickListener((p,v,i,id)->{
+            if(!drawerOpen&&i>=0&&i<shown.size()) play(shown.get(i)); });
+        list.setOnItemLongClickListener((p,v,i,id)->{
+            if(drawerOpen||i<0||i>=shown.size()) return true;
+            gameMenu(shown.get(i)); return true; });
         root.addView(list,new LinearLayout.LayoutParams(-1,0,1));
         scrim=new View(this); scrim.setBackgroundColor(Color.BLACK); scrim.setAlpha(0f);
         scrim.setVisibility(View.GONE); scrim.setContentDescription("Cerrar barra lateral");
@@ -393,7 +401,28 @@ public class MainActivity extends Activity {
                 String meta=metaCache.get(f.getAbsolutePath());
                 h.meta.setText((meta==null?system(f):meta)+(fresh?" · recién importada ✓":""));
                 h.play.setContentDescription("Jugar "+base(f));
-                h.play.setOnClickListener(x->play(f));
+                // Juego exacto capturado al bajar el dedo: aunque la fila se
+                // recicle o la lista se mueva, Play abre el elegido y el
+                // toque no se convierte en scroll ni en gesto de barra.
+                final File chosen=f;
+                h.play.setOnTouchListener((x,ev)->{
+                    if(ev.getActionMasked()==MotionEvent.ACTION_DOWN){
+                        x.getParent().requestDisallowInterceptTouchEvent(true);
+                        x.setPressed(true); return true;
+                    }
+                    if(ev.getActionMasked()==MotionEvent.ACTION_UP){
+                        x.setPressed(false);
+                        boolean inside=ev.getX()>=-dp(12)&&ev.getX()<=x.getWidth()+dp(12)
+                            &&ev.getY()>=-dp(12)&&ev.getY()<=x.getHeight()+dp(12);
+                        if(inside&&!drawerOpen) play(chosen);
+                        return true;
+                    }
+                    if(ev.getActionMasked()==MotionEvent.ACTION_CANCEL){
+                        x.setPressed(false); return true;
+                    }
+                    return true;
+                });
+                h.play.setOnClickListener(x->{ if(!drawerOpen) play(chosen); });
                 return v;
             }
         };
