@@ -559,7 +559,7 @@ public class MainActivity extends Activity {
     }
     String appVersion(){
         try{ return getPackageManager().getPackageInfo(getPackageName(),0).versionName; }
-        catch(Exception e){ return "1.5.6"; }
+        catch(Exception e){ return "1.5.7"; }
     }
     /** Actualización manual (solo si la pides): consulta el último Release
      *  de GitHub y, si hay versión nueva, ofrece descargar el APK firmado
@@ -579,7 +579,7 @@ public class MainActivity extends Activity {
                 String body;
                 try(InputStream in=c.getInputStream()){
                     ByteArrayOutputStream bos=new ByteArrayOutputStream();
-                    copy(in,bos); body=bos.toString("UTF-8"); }
+                    copyLimitedStream(in,bos,1024*1024); body=bos.toString("UTF-8"); }
                 String tag=jsonField(body,"tag_name");
                 String page=jsonField(body,"html_url");
                 String apk=null; int from=0;
@@ -592,6 +592,7 @@ public class MainActivity extends Activity {
                 final String url=apk!=null?apk:page;
                 final String current=appVersion();
                 runOnUiThread(()->{
+                    if(isFinishing()||isDestroyed())return; // diálogo tardío = cierre
                     if(latest.isEmpty()||url==null){
                         toast("No se pudo leer la última versión"); return; }
                     if(compareVersions(latest,current)>0){
@@ -607,8 +608,9 @@ public class MainActivity extends Activity {
                             .setNegativeButton("Ahora no",null).show();
                     } else toast("Ya tienes la última versión (v"+current+") ✓");
                 });
-            }catch(Exception e){ runOnUiThread(()->
-                toast("Actualización: "+e.getMessage())); }
+            }catch(Exception e){ runOnUiThread(()->{
+                if(!isFinishing()&&!isDestroyed())
+                    toast("Actualización: "+e.getMessage()); }); }
         }).start();
     }
     static String jsonField(String json,String name){
@@ -857,6 +859,12 @@ public class MainActivity extends Activity {
     static String safe(String s){ return s.replaceAll("[^A-Za-z0-9._ -]","_"); }
     static void copy(InputStream in,OutputStream out) throws IOException {
         byte[] b=new byte[8192]; int n; while((n=in.read(b))>0)out.write(b,0,n);
+    }
+    static void copyLimitedStream(InputStream in,OutputStream out,long max) throws IOException {
+        byte[] b=new byte[8192]; int n; long total=0;
+        while((n=in.read(b))>0){ total+=n;
+            if(total>max)throw new IOException("respuesta demasiado grande");
+            out.write(b,0,n); }
     }
     void toast(String s){ Toast.makeText(this,s,Toast.LENGTH_LONG).show(); }
     void showImported(){

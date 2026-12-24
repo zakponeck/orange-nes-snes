@@ -81,6 +81,7 @@ Licencias y créditos: `docs/LICENCIAS.md`.
 - **v1.5.4:** arreglo de pantalla negra: el puente entrega al núcleo los bytes completos de la ROM junto a su ruta (bsnes-mercury espera datos, no solo ruta), Play abre el juego exacto tocado sin fast-scroll ni gesto de barra lateral (solo ☰ o borde izquierdo), SELECT/START sin solape en vertical. Controles redondos conservados. Créditos zakponeck + vargvikernes05@gmail.com.
 - **v1.5.5:** escaneo de carpeta en segundo plano con progreso y botón
   cancelar, sin pantalla negra. Créditos zakponeck + vargvikernes05@gmail.com.
+- **v1.5.7 (pulido):** mando desconectado ya no deja botones pegados, multijugador valida paquetes de estado (uno dañado cerraba la app), ajustes guardados fuera de rango ya no cierran el menú, cierre seguro de hilos/núcleo y Buscar actualización sin diálogo tardío al salir. Créditos zakponeck + vargvikernes05@gmail.com. Sin juegos ni BIOS.
 - **v1.5.6 (pulido):** botones ya no quedan pegados (al abrir el menú ☰,
   pausar, rotar o perder foco se sueltan todos; ☰/↶ no quedan marcados),
   el juego se pausa de verdad con menú/diálogos/editar controles (antes

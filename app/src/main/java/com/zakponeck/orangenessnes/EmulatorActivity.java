@@ -57,6 +57,15 @@ public class EmulatorActivity extends Activity {
     int peripheral=0; boolean gunTurbo=false, gunPause=false;
     float aimX=.5f, aimY=.5f; boolean aiming=false, aimCursor=false;
     final Map<Integer,Integer> padPorts=new HashMap<>(); // mando físico -> jugador 0..3
+    android.hardware.input.InputManager inputManager;
+    final android.hardware.input.InputManager.InputDeviceListener padListener=
+        new android.hardware.input.InputManager.InputDeviceListener(){
+            public void onInputDeviceAdded(int id){}
+            public void onInputDeviceChanged(int id){}
+            public void onInputDeviceRemoved(int id){
+                // Mando desconectado con un botón apretado: sin esto la
+                // dirección/botón quedaba pegado para siempre.
+                padPorts.remove(id); clearAllButtons(); } };
     // MP4
     volatile boolean recording=false; int recMode=0; // 0=MP4 1=GIF
     final List<Bitmap> recFrames=new ArrayList<>();
@@ -139,13 +148,18 @@ public class EmulatorActivity extends Activity {
         padPerGame=prefs.getBoolean("pad_pergame_"+rom.getName(),false);
         buildPad();
         if(!loadCore()){ toast("No se pudo cargar el núcleo"); finish(); return; }
-        volume=prefs.getInt("vol_"+rom.getName(),100);
-        skin=prefs.getInt("skin_"+rom.getName(),0);
-        shader=prefs.getInt("shader_"+rom.getName(),0);
+        volume=Math.max(0,Math.min(100,prefs.getInt("vol_"+rom.getName(),100)));
+        // Clamp: un valor guardado fuera de rango (downgrade/respaldo ajeno)
+        // cerraba el menú al indexar SKINS[skin]/SHADERS[shader].
+        skin=Math.max(0,Math.min(SKINS.length-1,prefs.getInt("skin_"+rom.getName(),0)));
+        shader=Math.max(0,Math.min(SHADERS.length-1,prefs.getInt("shader_"+rom.getName(),0)));
         applySkinBg();
         prefs.edit().putInt("sessions_"+rom.getName(),
             prefs.getInt("sessions_"+rom.getName(),0)+1).apply();
         Extras.unlock(this,"first"); Extras.notePlayDay(this);
+        inputManager=(android.hardware.input.InputManager)
+            getSystemService(INPUT_SERVICE);
+        if(inputManager!=null)inputManager.registerInputDeviceListener(padListener,null);
         startedAt=System.currentTimeMillis(); running=true;
         startAudio(); startGame();
     }
@@ -156,7 +170,7 @@ public class EmulatorActivity extends Activity {
         synchronized(LOCK){
             if(!Native.loadCore(lib,sys.getAbsolutePath(),save.getAbsolutePath()))return false;
             if(!Native.loadGame(rom.getAbsolutePath())){ Native.unload(); return false; }
-            peripheral=prefs.getInt("peripheral_"+rom.getName(),0);
+            peripheral=Math.max(0,Math.min(2,prefs.getInt("peripheral_"+rom.getName(),0)));
             applyPeripheral();
             File sav=new File(save,MainActivity.base(rom)+".sav");
             if(sav.isFile()) try{ Native.setSaveRam(readAll(sav)); }catch(Exception ignored){}
@@ -815,12 +829,18 @@ public class EmulatorActivity extends Activity {
                 } else if(mpMode==2&&len>5&&d[0]=='S'){
                     int idx=(d[1]&0xff)|((d[2]&0xff)<<8);
                     int total=(d[3]&0xff)|((d[4]&0xff)<<8);
+                    // Validar índices: un paquete dañado/ajeno con idx fuera
+                    // de rango cerraba la app (get(i) null) o inflaba memoria.
+                    if(total<=0||total>2048||idx<0||idx>=total)continue;
                     synchronized(stateChunks){
                         if(total!=stateTotal){stateChunks.clear();stateTotal=total;}
                         stateChunks.put(idx,Arrays.copyOfRange(d,5,len));
                         if(stateChunks.size()==total){
                             ByteArrayOutputStream bos=new ByteArrayOutputStream();
-                            for(int i=0;i<total;i++)bos.write(stateChunks.get(i));
+                            boolean complete=true;
+                            for(int i=0;i<total;i++){byte[] part=stateChunks.get(i);
+                                if(part==null){complete=false;break;} bos.write(part);}
+                            if(!complete){stateChunks.clear();stateTotal=0;continue;}
                             stateChunks.clear(); stateTotal=0;
                             boolean okSync;
                             synchronized(LOCK){okSync=Native.unserialize(bos.toByteArray());}
@@ -1083,12 +1103,20 @@ public class EmulatorActivity extends Activity {
     }
     @Override protected void onDestroy(){
         running=false; paused=true; Extras.dialogHook=null;
+        if(inputManager!=null)try{inputManager.unregisterInputDeviceListener(padListener);}
+            catch(Exception ignored){}
         clearAllButtons(); if(mpMode!=0)stopMp();
         if(audio!=null)try{audio.pause();audio.flush();}catch(Exception ignored){}
-        try{ if(gameThread!=null)gameThread.join(400); }catch(Exception ignored){}
-        try{ if(audioThread!=null)audioThread.join(400); }catch(Exception ignored){}
+        if(gameThread!=null)gameThread.interrupt();
+        if(audioThread!=null)audioThread.interrupt();
+        try{ if(gameThread!=null)gameThread.join(2000); }catch(Exception ignored){}
+        try{ if(audioThread!=null)audioThread.join(1000); }catch(Exception ignored){}
+        boolean threadsDead=(gameThread==null||!gameThread.isAlive())
+            &&(audioThread==null||!audioThread.isAlive());
         saveRam(); // con los hilos detenidos: nadie toca el núcleo al descargar
-        synchronized(LOCK){Native.unload();}
+        // Si un hilo sigue vivo dentro del núcleo, descargar cerraría la
+        // app; mejor dejar el núcleo cargado (el proceso lo limpia).
+        if(threadsDead)synchronized(LOCK){Native.unload();}
         if(audio!=null){try{audio.stop();}catch(Exception ignored){} audio.release();}
         super.onDestroy();
     }
