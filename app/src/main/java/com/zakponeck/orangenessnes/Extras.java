@@ -19,6 +19,14 @@ import java.util.*;
  *  parches, acceso directo y RetroAchievements (perfil). Código propio. */
 final class Extras {
     private Extras(){}
+    // EmulatorActivity lo conecta para pausar el juego con diálogos de Extras
+    static java.util.function.Consumer<Boolean> dialogHook;
+    static AlertDialog showDlg(AlertDialog.Builder b){
+        if(dialogHook!=null)dialogHook.accept(true);
+        AlertDialog d=b.create();
+        d.setOnDismissListener(x->{ if(dialogHook!=null)dialogHook.accept(false); });
+        d.show(); return d;
+    }
     static final String[][] ACH={
         {"first","🎮 Primera partida","Juega cualquier juego"},
         {"ten","⏱ 10 minutos","Juega 10 minutos en total"},
@@ -37,8 +45,13 @@ final class Extras {
         SharedPreferences p=a.getSharedPreferences("orange",Context.MODE_PRIVATE);
         if(p.getBoolean("ach_"+id,false))return;
         p.edit().putBoolean("ach_"+id,true).apply();
-        for(String[] x:ACH) if(x[0].equals(id))
-            Toast.makeText(a,"Logro: "+x[1],Toast.LENGTH_LONG).show();
+        for(String[] x:ACH) if(x[0].equals(id)){
+            // unlock puede venir del escaneo en hilo fondo: Toast exige Looper
+            if(android.os.Looper.myLooper()==android.os.Looper.getMainLooper())
+                Toast.makeText(a,"Logro: "+x[1],Toast.LENGTH_LONG).show();
+            else a.runOnUiThread(()->
+                Toast.makeText(a,"Logro: "+x[1],Toast.LENGTH_LONG).show());
+        }
     }
     static void notePlayDay(Activity a){
         SharedPreferences p=a.getSharedPreferences("orange",Context.MODE_PRIVATE);
@@ -68,8 +81,8 @@ final class Extras {
         return s.toString();
     }
     static void showStats(Activity a,List<File> games){
-        new AlertDialog.Builder(a).setTitle("📊 Estadísticas")
-            .setMessage(statsText(a,games)).setPositiveButton("OK",null).show();
+        showDlg(new AlertDialog.Builder(a).setTitle("📊 Estadísticas")
+            .setMessage(statsText(a,games)).setPositiveButton("OK",null));
     }
     static void showAchievements(Activity a){
         SharedPreferences p=a.getSharedPreferences("orange",Context.MODE_PRIVATE);
@@ -79,9 +92,9 @@ final class Extras {
         s.insert(0,"Logros locales: "+got+"/"+ACH.length+"\n\n");
         String ra=p.getString("ra_summary","");
         if(!ra.isEmpty())s.append("\nRetroAchievements: ").append(ra);
-        new AlertDialog.Builder(a).setTitle("🏅 Logros").setMessage(s.toString())
+        showDlg(new AlertDialog.Builder(a).setTitle("🏅 Logros").setMessage(s.toString())
             .setPositiveButton("OK",null)
-            .setNeutralButton("RetroAchievements…",(d,w)->raConfig(a)).show();
+            .setNeutralButton("RetroAchievements…",(d,w)->raConfig(a)));
     }
     static void styleField(Activity a,EditText e){
         int dp=Math.round(a.getResources().getDisplayMetrics().density);
@@ -107,27 +120,34 @@ final class Extras {
         CheckBox hardcore=new CheckBox(a); hardcore.setText("Modo hardcore (preferencia)");
         hardcore.setMinHeight(dp52); hardcore.setChecked(p.getBoolean("ra_hardcore",false));
         col.addView(hardcore);
-        new AlertDialog.Builder(a).setTitle("RetroAchievements (perfil)").setView(col)
+        showDlg(new AlertDialog.Builder(a).setTitle("RetroAchievements (perfil)").setView(col)
             .setMessage("Consulta puntos y logros recientes. El desbloqueo dentro del juego no está en estos núcleos libretro.")
             .setPositiveButton("Consultar",(d,w)->{
                 String u=user.getText().toString().trim(), k=key.getText().toString().trim();
+                if(u.isEmpty())u=p.getString("ra_user","");
+                if(k.isEmpty())k=p.getString("ra_key",""); // no borrar la guardada
+                final String fu=u, fk=k;
                 p.edit().putString("ra_user",u).putString("ra_key",k).putBoolean("ra_hardcore",hardcore.isChecked()).apply();
                 new Thread(()->{
                     try{
                         String url="https://retroachievements.org/API/API_GetUserSummary.php?z="+
-                            URLEncoder.encode(u,"UTF-8")+"&y="+URLEncoder.encode(k,"UTF-8")+
-                            "&u="+URLEncoder.encode(u,"UTF-8")+"&g=5&a=5";
+                            URLEncoder.encode(fu,"UTF-8")+"&y="+URLEncoder.encode(fk,"UTF-8")+
+                            "&u="+URLEncoder.encode(fu,"UTF-8")+"&g=5&a=5";
                         HttpURLConnection c=(HttpURLConnection)new URL(url).openConnection();
                         c.setConnectTimeout(10000); c.setReadTimeout(10000);
+                        if(c.getResponseCode()!=200)
+                            throw new IOException("servidor respondió "+c.getResponseCode());
                         String body=new String(readAll(c.getInputStream()),StandardCharsets.UTF_8);
                         String pts=field(body,"TotalPoints"), soft=field(body,"TotalSoftcorePoints");
-                        String sum=u+": "+pts+" puntos hardcore, "+soft+" softcore";
+                        if(pts.equals("?")||soft.equals("?"))
+                            throw new IOException("usuario o API key no válidos");
+                        String sum=fu+": "+pts+" puntos hardcore, "+soft+" softcore";
                         p.edit().putString("ra_summary",sum).apply();
                         a.runOnUiThread(()->{Toast.makeText(a,sum,Toast.LENGTH_LONG).show();showAchievements(a);});
                     }catch(Exception e){ a.runOnUiThread(()->
                         Toast.makeText(a,"RetroAchievements falló: "+e.getMessage(),Toast.LENGTH_LONG).show()); }
                 }).start();
-            }).setNegativeButton("Cancelar",null).show();
+            }).setNegativeButton("Cancelar",null));
     }
     static void raPanel(Activity a,File rom){
         SharedPreferences p=a.getSharedPreferences("orange",Context.MODE_PRIVATE);
@@ -140,11 +160,11 @@ final class Extras {
             +"\n\nHonesto: estos núcleos libretro no integran rcheevos, así que Orange "
             +"consulta tu perfil/puntos y guarda tu preferencia hardcore, pero no "
             +"desbloquea logros en el servidor de RetroAchievements dentro del juego.";
-        new AlertDialog.Builder(a).setTitle("🏅 RetroAchievements").setMessage(msg)
+        showDlg(new AlertDialog.Builder(a).setTitle("🏅 RetroAchievements").setMessage(msg)
             .setPositiveButton(user.isEmpty()?"Vincular cuenta":"Consultar perfil",(d,w)->raConfig(a))
             .setNeutralButton(hardcore?"Quitar hardcore":"Activar hardcore",(d,w)->{
                 p.edit().putBoolean("ra_hardcore",!hardcore).apply(); raPanel(a,rom); })
-            .setNegativeButton("Cerrar",null).show();
+            .setNegativeButton("Cerrar",null));
     }
     static String field(String json,String name){
         int i=json.indexOf("\""+name+"\""); if(i<0)return "?";
@@ -168,17 +188,17 @@ final class Extras {
         EditText e=new EditText(a); styleField(a,e); e.setSingleLine(false);
         e.setHint("Notas y guía offline. Checklist: [ ] pendiente, [x] hecho");
         e.setText(cur); e.setMinLines(8); e.setGravity(android.view.Gravity.TOP);
-        new AlertDialog.Builder(a).setTitle("📝 "+MainActivity.base(rom)).setView(e)
+        showDlg(new AlertDialog.Builder(a).setTitle("📝 "+MainActivity.base(rom)).setView(e)
             .setPositiveButton("Guardar",(d,w)->{
-                try(OutputStream o=new FileOutputStream(f)){
-                    o.write(e.getText().toString().getBytes(StandardCharsets.UTF_8));
+                try{ EmulatorActivity.writeAll(f,
+                        e.getText().toString().getBytes(StandardCharsets.UTF_8));
                     Toast.makeText(a,"Notas guardadas ✓",Toast.LENGTH_SHORT).show();
                 }catch(Exception ex){Toast.makeText(a,"Error: "+ex.getMessage(),Toast.LENGTH_LONG).show();}
-            }).setNegativeButton("Cancelar",null).show();
+            }).setNegativeButton("Cancelar",null));
     }
     /** Carátula online SOLO si Brandon la pide (offline por defecto). */
     static void onlineCover(Activity a,File rom,Runnable done){
-        new AlertDialog.Builder(a).setTitle("🖼 Carátula online")
+        showDlg(new AlertDialog.Builder(a).setTitle("🖼 Carátula online")
             .setMessage("Se buscará en thumbnails.libretro.com con el nombre exacto del juego. "+
                 "Solo esta vez; la app no descarga nada automáticamente.")
             .setPositiveButton("Buscar",(d,w)->new Thread(()->{
@@ -196,13 +216,18 @@ final class Extras {
                     Bitmap bmp=BitmapFactory.decodeStream(c.getInputStream());
                     if(bmp==null)throw new IOException("imagen inválida");
                     File dir=new File(a.getFilesDir(),"covers"); dir.mkdirs();
-                    try(OutputStream o=new FileOutputStream(new File(dir,MainActivity.base(rom)+".png"))){
-                        bmp.compress(Bitmap.CompressFormat.PNG,100,o);
+                    File tmp=new File(dir,MainActivity.base(rom)+".png.tmp");
+                    boolean okc;
+                    try(OutputStream o=new FileOutputStream(tmp)){
+                        okc=bmp.compress(Bitmap.CompressFormat.PNG,100,o);
                     }
+                    File dest=new File(dir,MainActivity.base(rom)+".png");
+                    if(!okc||tmp.length()==0||!tmp.renameTo(dest)){
+                        tmp.delete(); throw new IOException("no se pudo guardar la carátula"); }
                     a.runOnUiThread(()->{Toast.makeText(a,"Carátula descargada ✓",Toast.LENGTH_SHORT).show();done.run();});
                 }catch(Exception e){ a.runOnUiThread(()->
                     Toast.makeText(a,"Carátula: "+e.getMessage()+" (revisa el nombre exacto)",Toast.LENGTH_LONG).show()); }
-            }).start()).setNegativeButton("Cancelar",null).show();
+            }).start()).setNegativeButton("Cancelar",null));
     }
     static void shortcut(Activity a,File rom,Bitmap cover){
         try{
@@ -217,8 +242,9 @@ final class Extras {
                         .setShortLabel(MainActivity.base(rom))
                         .setLongLabel("Jugar "+MainActivity.base(rom))
                         .setIcon(Icon.createWithBitmap(cover)).setIntent(i).build();
-                    sm.requestPinShortcut(info,null);
-                    Toast.makeText(a,"Acceso directo solicitado",Toast.LENGTH_SHORT).show();
+                    boolean sent=sm.requestPinShortcut(info,null);
+                    Toast.makeText(a,sent?"Acceso directo solicitado: confírmalo en el inicio"
+                        :"El lanzador no aceptó el acceso directo",Toast.LENGTH_LONG).show();
                     return;
                 }
             }

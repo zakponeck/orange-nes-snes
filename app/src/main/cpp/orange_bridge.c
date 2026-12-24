@@ -58,6 +58,7 @@ static volatile int gun_x = 128, gun_y = 120, gun_sent_x = 128, gun_sent_y = 120
 static volatile int gun_trigger = 0, gun_cursor = 0, gun_turbo = 0, gun_pause = 0;
 static char system_dir[1024] = "", save_dir[1024] = "";
 static double sample_rate = 48000;
+static double core_fps = 60.0;
 
 #define AUDIO_CAP (65536 * 2)
 static int16_t audio_buf[AUDIO_CAP];
@@ -119,9 +120,19 @@ static void audio_push(int16_t l, int16_t r) {
 }
 static void audio_cb(int16_t l, int16_t r) { audio_push(l, r); }
 static size_t audio_batch_cb(const int16_t* data, size_t frames) {
-    for (size_t i = 0; i < frames; i++) audio_push(data[i * 2], data[i * 2 + 1]);
+    // Un solo bloqueo por lote (antes: uno por muestra = contencion y tirones)
+    pthread_mutex_lock(&audio_lock);
+    for (size_t i = 0; i < frames; i++) {
+        size_t next = (audio_head + 2) % AUDIO_CAP;
+        if (next == audio_tail) break; // lleno: descartar, nunca bloquear al nucleo
+        audio_buf[audio_head] = data[i * 2];
+        audio_buf[audio_head + 1] = data[i * 2 + 1];
+        audio_head = next;
+    }
+    pthread_mutex_unlock(&audio_lock);
     return frames;
 }
+static void clear_audio_locked(void) { audio_head = audio_tail = 0; }
 static void poll_cb(void) {}
 static int16_t state_cb(unsigned port, unsigned device, unsigned index, unsigned id) {
     (void)index;
@@ -209,6 +220,10 @@ JNIEXPORT jboolean JNICALL Java_com_zakponeck_orangenessnes_Native_loadGame(JNIE
         return JNI_FALSE;
     }
     memset(framebuf, 0, sizeof(framebuf));
+    memset(buttons, 0, sizeof(buttons));
+    pointer_pressed = gun_trigger = gun_cursor = 0;
+    pthread_mutex_lock(&audio_lock); clear_audio_locked(); pthread_mutex_unlock(&audio_lock);
+    sample_rate = 48000; core_fps = 60.0;
     struct retro_game_info info = { p, rom_data, rom_size, NULL };
     bool ok = R.load_game(&info);
     free(rom_data);
@@ -218,6 +233,8 @@ JNIEXPORT jboolean JNICALL Java_com_zakponeck_orangenessnes_Native_loadGame(JNIE
         struct retro_system_av_info av; memset(&av, 0, sizeof(av));
         R.get_system_av_info(&av);
         if (av.timing.sample_rate > 8000) sample_rate = av.timing.sample_rate;
+        // PAL ~50.007 / NTSC ~60.099: el ritmo real lo manda el nucleo
+        if (av.timing.fps > 30 && av.timing.fps < 80) core_fps = av.timing.fps;
         if (av.geometry.base_width) { frame_w = av.geometry.base_width; frame_h = av.geometry.base_height; }
     }
     return ok ? JNI_TRUE : JNI_FALSE;
@@ -229,13 +246,21 @@ JNIEXPORT jint JNICALL Java_com_zakponeck_orangenessnes_Native_copyFrame(JNIEnv*
     if (dst) memcpy(dst, framebuf, (size_t)frame_w * frame_h * 2);
     return (jint)(frame_w | (frame_h << 16));
 }
-JNIEXPORT jint JNICALL Java_com_zakponeck_orangenessnes_Native_sampleRate(JNIEnv* env, jclass cls) { (void)env; (void)cls; return (jint)sample_rate; }
+JNIEXPORT jint JNICALL Java_com_zakponeck_orangenessnes_Native_sampleRate(JNIEnv* env, jclass cls) { (void)env; (void)cls; return (jint)(sample_rate + 0.5); }
+JNIEXPORT jdouble JNICALL Java_com_zakponeck_orangenessnes_Native_fps(JNIEnv* env, jclass cls) { (void)env; (void)cls; return core_fps; }
+JNIEXPORT void JNICALL Java_com_zakponeck_orangenessnes_Native_clearAudio(JNIEnv* env, jclass cls) {
+    (void)env; (void)cls;
+    pthread_mutex_lock(&audio_lock); clear_audio_locked(); pthread_mutex_unlock(&audio_lock);
+}
 JNIEXPORT jint JNICALL Java_com_zakponeck_orangenessnes_Native_drainAudio(JNIEnv* env, jclass cls, jshortArray out) {
     (void)cls;
     jsize cap = (*env)->GetArrayLength(env, out);
     int16_t tmp[8192]; int n = 0;
     pthread_mutex_lock(&audio_lock);
-    while (audio_tail != audio_head && n < cap && n < 8192) {
+    while (audio_tail != audio_head && n + 1 < cap && n + 1 < 8192) {
+        // siempre pares L/R completos: un impar intercambiaba los canales
+        tmp[n++] = audio_buf[audio_tail];
+        audio_tail = (audio_tail + 1) % AUDIO_CAP;
         tmp[n++] = audio_buf[audio_tail];
         audio_tail = (audio_tail + 1) % AUDIO_CAP;
     }
@@ -275,12 +300,13 @@ JNIEXPORT jbyteArray JNICALL Java_com_zakponeck_orangenessnes_Native_serialize(J
     void* data = malloc(size); if (!data) return NULL;
     if (!R.serialize(data, size)) { free(data); return NULL; }
     jbyteArray out = (*env)->NewByteArray(env, (jsize)size);
-    (*env)->SetByteArrayRegion(env, out, 0, (jsize)size, data);
+    if (out) (*env)->SetByteArrayRegion(env, out, 0, (jsize)size, data);
     free(data); return out;
 }
 JNIEXPORT jboolean JNICALL Java_com_zakponeck_orangenessnes_Native_unserialize(JNIEnv* env, jclass cls, jbyteArray data) {
     (void)cls; if (!handle || !data) return JNI_FALSE;
     jsize size = (*env)->GetArrayLength(env, data);
+    if (size <= 0) return JNI_FALSE;
     void* buf = malloc(size); if (!buf) return JNI_FALSE;
     (*env)->GetByteArrayRegion(env, data, 0, size, buf);
     bool ok = R.unserialize(buf, size); free(buf);
@@ -302,7 +328,8 @@ JNIEXPORT void JNICALL Java_com_zakponeck_orangenessnes_Native_setSaveRam(JNIEnv
 }
 JNIEXPORT jboolean JNICALL Java_com_zakponeck_orangenessnes_Native_setCheat(JNIEnv* env, jclass cls, jint i, jboolean on, jstring code) {
     (void)cls; if (!handle) return JNI_FALSE;
-    const char* c = (*env)->GetStringUTFChars(env, code, NULL);
+    const char* c = code ? (*env)->GetStringUTFChars(env, code, NULL) : NULL;
+    if (!c || !c[0]) { if (c) (*env)->ReleaseStringUTFChars(env, code, c); return JNI_FALSE; }
     R.cheat_set((unsigned)i, on, c);
     (*env)->ReleaseStringUTFChars(env, code, c);
     return JNI_TRUE;
@@ -311,5 +338,6 @@ JNIEXPORT void JNICALL Java_com_zakponeck_orangenessnes_Native_resetCheats(JNIEn
 JNIEXPORT void JNICALL Java_com_zakponeck_orangenessnes_Native_unload(JNIEnv* env, jclass cls) {
     (void)env; (void)cls;
     if (handle) { R.unload_game(); R.deinit(); dlclose(handle); handle = NULL; }
-    memset(buttons, 0, sizeof(buttons)); pointer_pressed = gun_trigger = gun_cursor = 0; gun_sent_x = 128; gun_sent_y = 120;
+    memset(buttons, 0, sizeof(buttons)); pointer_pressed = gun_trigger = gun_cursor = gun_turbo = gun_pause = 0; gun_sent_x = 128; gun_sent_y = 120;
+    pthread_mutex_lock(&audio_lock); clear_audio_locked(); pthread_mutex_unlock(&audio_lock);
 }

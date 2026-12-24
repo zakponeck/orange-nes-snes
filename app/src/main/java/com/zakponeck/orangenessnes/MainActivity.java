@@ -45,7 +45,10 @@ public class MainActivity extends Activity {
         java.util.concurrent.Executors.newFixedThreadPool(2);
     final Set<String> coverLoading=Collections.synchronizedSet(new HashSet<>());
     int refreshGen=0; boolean firstLoad=true, firstResume=true; Runnable pendingFilter;
-    volatile boolean scanCancel=false; volatile int scanSeen=0, scanImported=0, scanErrors=0;
+    volatile boolean scanCancel=false;
+    volatile int scanSeen=0, scanImported=0, scanErrors=0, scanSkipped=0;
+    File exportSavFile=null; // separado de coverTarget: cancelar exportar .sav
+    // ya no hace que el siguiente respaldo exporte el .sav por error
     AlertDialog scanDialog; TextView scanProgress;
 
     int dp(float v){ return Math.round(v*getResources().getDisplayMetrics().density); }
@@ -160,6 +163,7 @@ public class MainActivity extends Activity {
 
     @Override protected void onCreate(Bundle b){
         super.onCreate(b); prefs=getSharedPreferences("orange",MODE_PRIVATE);
+        Extras.dialogHook=null;
         drawerW=computeDrawerW();
         shell=new Shell(this); shell.setBackgroundColor(Color.rgb(18,17,24));
         LinearLayout root=new LinearLayout(this); contentRoot=root;
@@ -262,6 +266,7 @@ public class MainActivity extends Activity {
         drawerInner.addView(drawerItem("🎯  Periféricos y packs",this::peripheralsInfo));
         drawerInner.addView(drawerItem("🏆  RetroAchievements",()->Extras.raConfig(this)));
         drawerInner.addView(drawerItem("⚙  Ajustes y créditos",this::settings));
+        drawerInner.addView(drawerItem("🔄  Buscar actualización",this::checkUpdate));
         View spacer=new View(this);
         drawerInner.addView(spacer,new LinearLayout.LayoutParams(-1,dp(18)));
         drawerInner.addView(label("zakponeck\nvargvikernes05@gmail.com\n"
@@ -283,6 +288,12 @@ public class MainActivity extends Activity {
         setContentView(shell); refresh();
         String playPath=getIntent()==null?null:getIntent().getStringExtra("play");
         if(playPath!=null){ File pf=new File(playPath); if(pf.isFile())play(pf); }
+    }
+    @Override protected void onNewIntent(Intent intent){
+        super.onNewIntent(intent); setIntent(intent);
+        String playPath=intent==null?null:intent.getStringExtra("play");
+        if(playPath!=null){ File pf=new File(playPath);
+            if(pf.isFile())play(pf); else toast("Ese juego ya no está en la biblioteca"); }
     }
     GradientDrawable roundBg(int fill,int stroke){
         GradientDrawable g=new GradientDrawable(); g.setColor(fill);
@@ -429,9 +440,12 @@ public class MainActivity extends Activity {
             }
         };
     }
-    void collectInto(File d,List<File> out){
+    void collectInto(File d,List<File> out){ collectInto(d,out,0); }
+    void collectInto(File d,List<File> out,int depth){
+        if(depth>6)return;
         File[] fs=d.listFiles(); if(fs==null)return;
-        for(File f:fs){ if(f.isDirectory()) collectInto(f,out);
+        for(File f:fs){ if(f.getName().contains(".tmp-"))continue;
+            if(f.isDirectory()) collectInto(f,out,depth+1);
             else { String n=f.getName().toLowerCase(Locale.ROOT);
                 for(String e:EXT) if(n.endsWith(e)){ out.add(f); break; } } }
     }
@@ -453,6 +467,7 @@ public class MainActivity extends Activity {
         if(!c.isFile()) return null;
         BitmapFactory.Options o=new BitmapFactory.Options(); o.inJustDecodeBounds=true;
         BitmapFactory.decodeFile(c.getAbsolutePath(),o);
+        if(o.outWidth<=0||o.outHeight<=0)return null;
         int sample=1; while(o.outWidth/sample>224||o.outHeight/sample>288)sample*=2;
         o.inJustDecodeBounds=false; o.inSampleSize=sample;
         return BitmapFactory.decodeFile(c.getAbsolutePath(),o);
@@ -544,7 +559,75 @@ public class MainActivity extends Activity {
     }
     String appVersion(){
         try{ return getPackageManager().getPackageInfo(getPackageName(),0).versionName; }
-        catch(Exception e){ return "1.5.3"; }
+        catch(Exception e){ return "1.5.6"; }
+    }
+    /** Actualización manual (solo si la pides): consulta el último Release
+     *  de GitHub y, si hay versión nueva, ofrece descargar el APK firmado
+     *  con la misma firma (instala encima conservando tus datos). */
+    void checkUpdate(){
+        toast("Buscando actualización…");
+        new Thread(()->{
+            try{
+                HttpURLConnection c=(HttpURLConnection)new URL(
+                    "https://api.github.com/repos/zakponeck/orange-nes-snes/releases/latest")
+                    .openConnection();
+                c.setConnectTimeout(10000); c.setReadTimeout(15000);
+                c.setRequestProperty("Accept","application/vnd.github+json");
+                c.setRequestProperty("User-Agent","Orange-NES-SNES");
+                if(c.getResponseCode()!=200)
+                    throw new IOException("GitHub respondió "+c.getResponseCode());
+                String body;
+                try(InputStream in=c.getInputStream()){
+                    ByteArrayOutputStream bos=new ByteArrayOutputStream();
+                    copy(in,bos); body=bos.toString("UTF-8"); }
+                String tag=jsonField(body,"tag_name");
+                String page=jsonField(body,"html_url");
+                String apk=null; int from=0;
+                while(true){ int i=body.indexOf("\"browser_download_url\"",from);
+                    if(i<0)break;
+                    String u=jsonField(body.substring(i),"browser_download_url");
+                    if(u!=null&&u.toLowerCase(Locale.ROOT).endsWith(".apk")){apk=u;break;}
+                    from=i+10; }
+                final String latest=tag==null?"":tag.replaceFirst("^v","");
+                final String url=apk!=null?apk:page;
+                final String current=appVersion();
+                runOnUiThread(()->{
+                    if(latest.isEmpty()||url==null){
+                        toast("No se pudo leer la última versión"); return; }
+                    if(compareVersions(latest,current)>0){
+                        new AlertDialog.Builder(this)
+                            .setTitle("🔄 Actualización v"+latest)
+                            .setMessage("Tienes la v"+current+". La v"+latest
+                                +" se instala encima con la misma firma y conserva "
+                                +"biblioteca, saves, estados y controles.")
+                            .setPositiveButton("Descargar APK",(d,w)->{
+                                try{ startActivity(new Intent(Intent.ACTION_VIEW,
+                                    Uri.parse(url))); }
+                                catch(Exception e){ toast("No se pudo abrir la descarga"); } })
+                            .setNegativeButton("Ahora no",null).show();
+                    } else toast("Ya tienes la última versión (v"+current+") ✓");
+                });
+            }catch(Exception e){ runOnUiThread(()->
+                toast("Actualización: "+e.getMessage())); }
+        }).start();
+    }
+    static String jsonField(String json,String name){
+        int i=json.indexOf("\""+name+"\""); if(i<0)return null;
+        int c=json.indexOf(':',i); if(c<0)return null;
+        int a=json.indexOf('"',c); if(a<0)return null;
+        int b=json.indexOf('"',a+1); if(b<0)return null;
+        return json.substring(a+1,b);
+    }
+    static int compareVersions(String a,String b){
+        String[] pa=a.split("\\."), pb=b.split("\\.");
+        for(int i=0;i<Math.max(pa.length,pb.length);i++){
+            int x=i<pa.length?parseNum(pa[i]):0, y=i<pb.length?parseNum(pb[i]):0;
+            if(x!=y)return Integer.compare(x,y); }
+        return 0;
+    }
+    static int parseNum(String s){
+        int n=0; for(int i=0;i<s.length()&&Character.isDigit(s.charAt(i));i++)
+            n=n*10+(s.charAt(i)-'0'); return n;
     }
     void credits(){
         new AlertDialog.Builder(this).setTitle("Créditos")
@@ -556,7 +639,11 @@ public class MainActivity extends Activity {
     void confirmDelete(File f){
         new AlertDialog.Builder(this).setTitle("Borrar "+base(f)+"?")
             .setMessage("Se borra la ROM importada. Estados y .sav se conservan.")
-            .setPositiveButton("Borrar",(d,w)->{f.delete();refresh();})
+            .setPositiveButton("Borrar",(d,w)->{
+                if(f.delete()){ if(f.getName().equals(highlightName))highlightName=null;
+                    toast("Juego borrado"); }
+                else toast("No se pudo borrar "+base(f));
+                refresh(); })
             .setNegativeButton("Cancelar",null).show();
     }
     void exportSav(File f){
@@ -564,14 +651,15 @@ public class MainActivity extends Activity {
         if(!sav.isFile()){toast("Este juego aún no tiene .sav");return;}
         Intent i=new Intent(Intent.ACTION_CREATE_DOCUMENT); i.addCategory(Intent.CATEGORY_OPENABLE);
         i.setType("application/octet-stream"); i.putExtra(Intent.EXTRA_TITLE,sav.getName());
-        coverTarget=sav; startActivityForResult(i,REQ_EXPORT);
+        exportSavFile=sav; startActivityForResult(i,REQ_EXPORT);
     }
     void syncDialog(){
         new AlertDialog.Builder(this).setTitle("Sync y respaldo")
             .setItems(new String[]{"Exportar respaldo ZIP (saves+estados+carátulas)",
                 "Importar respaldo ZIP","WebDAV: subir respaldo","WebDAV: bajar respaldo",
                 "Configurar WebDAV","Sync: guardar versión local","Sync: restaurar versión local"},(d,w)->{
-                if(w==0){ Intent i=new Intent(Intent.ACTION_CREATE_DOCUMENT);
+                if(w==0){ exportSavFile=null;
+                    Intent i=new Intent(Intent.ACTION_CREATE_DOCUMENT);
                     i.addCategory(Intent.CATEGORY_OPENABLE); i.setType("application/zip");
                     i.putExtra(Intent.EXTRA_TITLE,"orange-nes-snes-backup.zip");
                     startActivityForResult(i,REQ_EXPORT); }
@@ -586,24 +674,35 @@ public class MainActivity extends Activity {
     void localVersion(boolean save){
         File dir=new File(getFilesDir(),"backups"); dir.mkdirs();
         if(save){
+            File tmp=new File(dir,"backup.tmp-"+System.nanoTime()+".zip");
             File f=new File(dir,"backup-"+System.currentTimeMillis()+".zip");
-            try(OutputStream o=new FileOutputStream(f)){writeBackup(o);
-                // conservar últimas 5 versiones
-                File[] fs=dir.listFiles(); Arrays.sort(fs,(a,b)->Long.compare(b.lastModified(),a.lastModified()));
-                for(int i=5;i<fs.length;i++)fs[i].delete();
-                toast("Versión local guardada ✓ (últimas 5)");
-            }catch(Exception e){toast("Sync falló: "+e.getMessage());}
+            try{
+                int count;
+                try(OutputStream o=new FileOutputStream(tmp)){ count=writeBackup(o); }
+                if(count==0){ tmp.delete();
+                    toast("Aún no hay saves/estados/carátulas que respaldar"); return; }
+                if(!tmp.renameTo(f))throw new IOException("no se pudo guardar la versión");
+                // conservar últimas 5 versiones (solo backups, nunca temporales)
+                File[] all=dir.listFiles((d,n)->n.startsWith("backup-")&&n.endsWith(".zip"));
+                if(all!=null){ Arrays.sort(all,(a,b)->Long.compare(b.lastModified(),a.lastModified()));
+                    for(int i=5;i<all.length;i++)all[i].delete(); }
+                toast("Versión local guardada ✓ ("+count+" archivos, últimas 5)");
+            }catch(Exception e){ tmp.delete(); toast("Sync falló: "+e.getMessage()); }
         } else {
-            File[] fs=dir.listFiles();
+            File[] fs=dir.listFiles((d,n)->n.startsWith("backup-")&&n.endsWith(".zip"));
             if(fs==null||fs.length==0){toast("Sin versiones locales");return;}
             Arrays.sort(fs,(a,b)->Long.compare(b.lastModified(),a.lastModified()));
             String[] names=new String[fs.length];
             for(int i=0;i<fs.length;i++)names[i]=new Date(fs[i].lastModified())+" · "+(fs[i].length()/1024)+" KB";
+            final File[] versions=fs;
             new AlertDialog.Builder(this).setTitle("Restaurar versión local")
-                .setItems(names,(d,w)->{
-                    try(InputStream in=new FileInputStream(fs[w])){readBackup(in);toast("Restaurado ✓");refresh();}
-                    catch(Exception e){toast("Error: "+e.getMessage());}
-                }).show();
+                .setItems(names,(d,w)->new Thread(()->{
+                    try(InputStream in=new FileInputStream(versions[w])){
+                        int n=readBackup(in);
+                        runOnUiThread(()->{toast("Restaurado ✓ ("+n+" archivos)");refresh();});
+                    }catch(Exception e){ runOnUiThread(()->
+                        toast("Error: "+e.getMessage())); }
+                }).start()).show();
         }
     }
     EditText field(String hint){
@@ -624,6 +723,7 @@ public class MainActivity extends Activity {
         user.setText(prefs.getString("dav_user","")); col.addView(user);
         EditText pass=field("Contraseña (solo en tu teléfono)");
         pass.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        pass.setText(prefs.getString("dav_pass","")); // guardar sin reescribirla no la borra
         col.addView(pass);
         new AlertDialog.Builder(this).setTitle("WebDAV").setView(col)
             .setPositiveButton("Guardar",(d,w)->prefs.edit()
@@ -640,6 +740,7 @@ public class MainActivity extends Activity {
         new Thread(()->{
             try{
                 HttpURLConnection c=(HttpURLConnection)new URL(url).openConnection();
+                c.setConnectTimeout(15000); c.setReadTimeout(60000);
                 if(!user.isEmpty()){
                     String auth=Base64.encodeToString((user+":"+pass).getBytes(StandardCharsets.UTF_8),Base64.NO_WRAP);
                     c.setRequestProperty("Authorization","Basic "+auth);
@@ -651,45 +752,107 @@ public class MainActivity extends Activity {
                 } else c.setRequestMethod("GET");
                 int code=c.getResponseCode();
                 if(code>=200&&code<300){
-                    if(!upload) readBackup(c.getInputStream());
-                    runOnUiThread(()->{toast("Sync listo ✓");refresh();});
+                    int n=upload?0:readBackup(c.getInputStream());
+                    runOnUiThread(()->{toast(upload?"Respaldo subido ✓"
+                        :"Respaldo bajado ✓ ("+n+" archivos)");refresh();});
                 } else runOnUiThread(()->toast("WebDAV respondió "+code));
+                c.disconnect();
             }catch(Exception e){ runOnUiThread(()->toast("Sync falló: "+e.getMessage())); }
         }).start();
     }
-    void writeBackup(OutputStream out) throws IOException {
+    int writeBackup(OutputStream out) throws IOException {
+        int[] count={0};
         try(ZipOutputStream z=new ZipOutputStream(out)){
             for(String dir:new String[]{"saves","states","covers","notes"})
-                zipDir(z,new File(getFilesDir(),dir),dir);
+                zipDir(z,new File(getFilesDir(),dir),dir,count);
         }
+        return count[0];
     }
-    void zipDir(ZipOutputStream z,File f,String path) throws IOException {
-        if(!f.exists())return;
+    void zipDir(ZipOutputStream z,File f,String path,int[] count) throws IOException {
+        if(!f.exists()||f.getName().contains(".tmp-"))return;
         if(f.isDirectory()){ File[] fs=f.listFiles(); if(fs!=null)
-            for(File c:fs) zipDir(z,c,path+"/"+c.getName()); return; }
+            for(File c:fs) zipDir(z,c,path+"/"+c.getName(),count); return; }
         z.putNextEntry(new ZipEntry(path));
         try(InputStream in=new FileInputStream(f)){ copy(in,z); }
-        z.closeEntry();
+        z.closeEntry(); count[0]++;
     }
-    void readBackup(InputStream in) throws IOException {
-        try(ZipInputStream z=new ZipInputStream(in)){
-            ZipEntry e; byte[] buf=new byte[8192];
-            while((e=z.getNextEntry())!=null){
-                String name=new File(e.getName()).getName();
-                String dir=e.getName().startsWith("states/")?"states":
-                           e.getName().startsWith("covers/")?"covers":e.getName().startsWith("notes/")?"notes":"saves";
-                // estados viven en subcarpeta por juego: conservar solo un nivel seguro
-                String[] parts=e.getName().split("/");
-                File out;
-                if(dir.equals("states")&&parts.length>=3)
-                    out=new File(getFilesDir(),"states/"+safe(parts[1])+"/"+safe(name));
-                else out=new File(getFilesDir(),dir+"/"+safe(name));
-                out.getParentFile().mkdirs();
-                try(OutputStream o=new FileOutputStream(out)){
-                    int n; while((n=z.read(buf))>0)o.write(buf,0,n);
+    /** Restaura en dos fases: primero extrae y valida TODO en una carpeta
+     *  temporal; solo si el ZIP es un respaldo válido toca los datos reales.
+     *  Un ZIP corrupto/ajeno ya no borra ni deja a medias saves y estados. */
+    int readBackup(InputStream in) throws IOException {
+        File stage=new File(getCacheDir(),"backup-stage-"+System.nanoTime());
+        stage.mkdirs();
+        List<File[]> staged=new ArrayList<>(); // {temporal, destino}
+        long total=0; int count=0;
+        try{
+            try(ZipInputStream z=new ZipInputStream(in)){
+                ZipEntry e;
+                while((e=z.getNextEntry())!=null){
+                    if(e.isDirectory())continue;
+                    String entry=e.getName().replace('\\','/');
+                    String[] parts=entry.split("/");
+                    if(parts.length<2)continue;
+                    String dir=parts[0];
+                    if(!dir.equals("saves")&&!dir.equals("states")
+                            &&!dir.equals("covers")&&!dir.equals("notes"))continue;
+                    String name=safe(new File(entry).getName());
+                    String lower=name.toLowerCase(Locale.ROOT);
+                    boolean okExt=dir.equals("saves")?lower.endsWith(".sav")
+                        :dir.equals("states")?(lower.endsWith(".state")||lower.endsWith(".png"))
+                        :dir.equals("covers")?lower.endsWith(".png")
+                        :lower.endsWith(".txt");
+                    if(!okExt||name.startsWith("."))continue;
+                    File dest=(dir.equals("states")&&parts.length>=3)
+                        ?new File(getFilesDir(),"states/"+safe(parts[1])+"/"+name)
+                        :new File(getFilesDir(),dir+"/"+name);
+                    File tmp=new File(stage,count+"-"+name);
+                    long n=copyLimited(z,tmp,64L*1024*1024);
+                    total+=n;
+                    if(total>512L*1024*1024)throw new IOException("respaldo demasiado grande");
+                    if(n==0){ tmp.delete(); continue; }
+                    staged.add(new File[]{tmp,dest}); count++;
+                    if(count>5000)throw new IOException("respaldo con demasiados archivos");
                 }
             }
+            if(count==0)throw new IOException(
+                "no es un respaldo de Orange (sin saves/estados/carátulas)");
+            for(File[] pair:staged){
+                pair[1].getParentFile().mkdirs();
+                moveAtomic(pair[0],pair[1]);
+            }
+            return count;
+        }finally{ deleteTree(stage); }
+    }
+    static void moveAtomic(File src,File dest) throws IOException {
+        File dir=dest.getParentFile(); dir.mkdirs();
+        File tmp=new File(dir,dest.getName()+".tmp-"+System.nanoTime());
+        try{
+            if(!src.renameTo(tmp)){
+                try(InputStream in=new FileInputStream(src)){ copyToFile(in,tmp,Long.MAX_VALUE); }
+            }
+            if(!tmp.renameTo(dest)){
+                File bak=new File(dir,dest.getName()+".bak-"+System.nanoTime());
+                boolean movedOld=!dest.exists()||dest.renameTo(bak);
+                if(!movedOld||!tmp.renameTo(dest)){
+                    if(movedOld&&bak.exists()&&!dest.exists())bak.renameTo(dest);
+                    throw new IOException("no se pudo reemplazar "+dest.getName()); }
+                bak.delete();
+            }
+        }finally{ if(tmp.exists())tmp.delete(); }
+    }
+    static long copyToFile(InputStream in,File out,long max) throws IOException {
+        long total=0; byte[] b=new byte[8192]; int n;
+        try(FileOutputStream o=new FileOutputStream(out)){
+            while((n=in.read(b))>0){ total+=n;
+                if(total>max)throw new IOException("archivo demasiado grande");
+                o.write(b,0,n); }
+            o.flush(); o.getFD().sync();
         }
+        return total;
+    }
+    static long copyLimited(InputStream in,File out,long max) throws IOException {
+        try{ return copyToFile(in,out,max); }
+        catch(IOException e){ out.delete(); throw e; }
     }
     static String safe(String s){ return s.replaceAll("[^A-Za-z0-9._ -]","_"); }
     static void copy(InputStream in,OutputStream out) throws IOException {
@@ -721,7 +884,7 @@ public class MainActivity extends Activity {
 
     @Override protected void onActivityResult(int req,int res,Intent data){
         super.onActivityResult(req,res,data);
-        if(res!=RESULT_OK||data==null)return;
+        if(res!=RESULT_OK||data==null){ exportSavFile=null; return; }
         try{
             if(req==REQ_SCAN){ Uri tree=data.getData();
                 if(tree==null){ toast("No se eligió carpeta"); refresh(); return; }
@@ -731,13 +894,16 @@ public class MainActivity extends Activity {
                 catch(Exception ignored){}
                 lastImported.clear(); scanTreeAsync(tree); return; }
             if(req==REQ_EXPORT){
+                File sav=exportSavFile; exportSavFile=null;
+                int count=-1;
                 try(OutputStream o=getContentResolver().openOutputStream(data.getData())){
-                    if(coverTarget!=null&&coverTarget.getName().endsWith(".sav")){
-                        try(InputStream in=new FileInputStream(coverTarget)){copy(in,o);}
-                        coverTarget=null;
-                    } else writeBackup(o);
+                    if(o==null)throw new IOException("no se pudo abrir el destino");
+                    if(sav!=null){ try(InputStream in=new FileInputStream(sav)){copy(in,o);} }
+                    else count=writeBackup(o);
                 }
-                toast("Exportado ✓"); return;
+                if(count==0)toast("Respaldo exportado, pero aún no había saves/estados/carátulas");
+                else toast(count>0?"Respaldo exportado ✓ ("+count+" archivos)":"Exportado ✓");
+                return;
             }
             if(req==REQ_HDPACK){
                 List<Uri> one=new ArrayList<>();
@@ -753,13 +919,18 @@ public class MainActivity extends Activity {
             else if(data.getData()!=null) uris.add(data.getData());
             int n=0;
             for(Uri u:uris){
-                if(req==REQ_COVER){ importCover(u); n++; }
+                if(req==REQ_COVER){ if(importCover(u))n++; }
                 else if(req==REQ_PATCH){ applyPatchFile(u); n++; }
                 else if(req==REQ_IMPORT_ZIP){
-                    try(InputStream in=getContentResolver().openInputStream(u)){readBackup(in);} n++;
-                } else n+=importUri(u);
+                    try(InputStream in=getContentResolver().openInputStream(u)){
+                        if(in==null)throw new IOException("no se pudo abrir el respaldo");
+                        n+=readBackup(in); }
+                } else if(req==REQ_MSU){ n+=importUri(u); }
+                else n+=importUri(u);
             }
-            toast("Importado: "+n);
+            if(n>0)toast(req==REQ_IMPORT_ZIP?"Respaldo importado ✓ ("+n+" archivos)"
+                :"Importado: "+n);
+            else toast("Nada importado: formato no válido, archivo vacío o imagen dañada");
             if((req==REQ_IMPORT||req==REQ_PATCH)&&n>0) showImported(); else refresh();
         }catch(Exception e){ toast("Error: "+e.getMessage()); }
     }
@@ -772,22 +943,32 @@ public class MainActivity extends Activity {
         }catch(Exception ignored){}
         return "rom.nes";
     }
-    int importUri(Uri u) throws IOException {
-        String name=displayName(u);
+    int importUri(Uri u) throws IOException { return importUri(u,null); }
+    int importUri(Uri u,String knownName) throws IOException {
+        String name=knownName!=null?knownName:displayName(u);
         try(InputStream in=getContentResolver().openInputStream(u)){
+            if(in==null)return 0;
             if(name.toLowerCase(Locale.ROOT).endsWith(".zip")){
-                int n=0; ZipInputStream z=new ZipInputStream(in); ZipEntry e;
+                int n=0, entries=0; ZipInputStream z=new ZipInputStream(in); ZipEntry e;
                 while((e=z.getNextEntry())!=null){
-                    String en=new File(e.getName()).getName();
-                    if(isRom(en)){ saveRom(en,z); n++; }
-                    else if(isMsuFile(en)){ saveMsuFile(en,z); n++; }
-                    else if(isImage(en)) saveCover(en,z);
+                    if(e.isDirectory())continue;
+                    if(++entries>3000)throw new IOException("ZIP con demasiados archivos");
+                    String en=new File(e.getName().replace('\\','/')).getName();
+                    try{
+                        if(isRom(en)){ saveRom(en,z); n++; }
+                        else if(isMsuFile(en)){ saveMsuFile(en,z); n++; }
+                        else if(isImage(en)&&saveCover(en,z)) n++;
+                    }catch(IOException entryError){
+                        // Una entrada mala no debe tumbar el resto del ZIP,
+                        // pero si el flujo ZIP se rompió getNextEntry fallará.
+                        if(n==0&&entries>20)throw entryError;
+                    }
                 }
                 return n;
             }
             if(isRom(name)){ saveRom(name,in); return 1; }
             if(isMsuFile(name)){ saveMsuFile(name,in); return 1; }
-            if(isImage(name)){ saveCover(name,in); return 1; }
+            if(isImage(name)) return saveCover(name,in)?1:0;
         }
         return 0;
     }
@@ -799,31 +980,56 @@ public class MainActivity extends Activity {
         return n.endsWith(".msu")||n.endsWith(".pcm"); }
     void saveMsuFile(String name,InputStream in) throws IOException {
         File dir=new File(romsDir(),"snes"); dir.mkdirs();
-        try(OutputStream o=new FileOutputStream(new File(dir,safe(name)))){copy(in,o);}
+        File dest=new File(dir,safe(name));
+        File tmp=new File(dir,dest.getName()+".tmp-"+System.nanoTime());
+        try{
+            long n=copyLimited(in,tmp,512L*1024*1024);
+            if(n==0)throw new IOException("archivo MSU-1 vacío: "+name);
+            moveAtomic(tmp,dest);
+        }finally{ if(tmp.exists())tmp.delete(); }
         Extras.unlock(this,"pack");
     }
     void importHdPack(Uri u) throws IOException {
         if(coverTarget==null)return;
-        File tmp=new File(getCacheDir(),"hdpack-tmp"); deleteTree(tmp); tmp.mkdirs();
-        try(InputStream in=getContentResolver().openInputStream(u)){
-            ZipInputStream z=new ZipInputStream(in); ZipEntry e;
-            while((e=z.getNextEntry())!=null){
-                String name=e.getName().replace('\\','/');
-                if(name.contains(".."))continue;
-                File out=new File(tmp,name);
-                if(e.isDirectory()){out.mkdirs();continue;}
-                out.getParentFile().mkdirs();
-                try(OutputStream o=new FileOutputStream(out)){copy(z,o);}
+        File target=coverTarget; coverTarget=null;
+        File tmp=new File(getCacheDir(),"hdpack-tmp-"+System.nanoTime()); tmp.mkdirs();
+        try{
+            try(InputStream in=getContentResolver().openInputStream(u)){
+                if(in==null)throw new IOException("no se pudo abrir el ZIP");
+                ZipInputStream z=new ZipInputStream(in); ZipEntry e; int entries=0; long total=0;
+                while((e=z.getNextEntry())!=null){
+                    if(++entries>5000)throw new IOException("HD pack con demasiados archivos");
+                    String name=e.getName().replace('\\','/');
+                    if(name.contains("..")||name.startsWith("/"))continue;
+                    File out=new File(tmp,name);
+                    if(e.isDirectory()){out.mkdirs();continue;}
+                    out.getParentFile().mkdirs();
+                    total+=copyLimited(z,out,128L*1024*1024);
+                    if(total>1024L*1024*1024)throw new IOException("HD pack demasiado grande");
+                }
             }
-        }
-        File hires=findFile(tmp,"hires.txt",0);
-        if(hires==null){toast("HD pack inválido: falta hires.txt");deleteTree(tmp);return;}
-        File dest=new File(getFilesDir(),"system/HdPacks/"+base(coverTarget));
-        deleteTree(dest); dest.mkdirs();
-        copyTree(hires.getParentFile(),dest);
-        deleteTree(tmp); Extras.unlock(this,"pack");
-        toast("HD pack importado ✓ para "+base(coverTarget));
-        coverTarget=null;
+            File hires=findFile(tmp,"hires.txt",0);
+            if(hires==null){toast("HD pack inválido: falta hires.txt");return;}
+            // Montar el pack nuevo aparte y cambiarlo de golpe: si algo falla
+            // el pack anterior sigue intacto (antes se borraba primero).
+            File parent=new File(getFilesDir(),"system/HdPacks"); parent.mkdirs();
+            File staged=new File(parent,".staged-"+System.nanoTime());
+            staged.mkdirs(); copyTree(hires.getParentFile(),staged);
+            if(!new File(staged,"hires.txt").isFile()){
+                deleteTree(staged); toast("HD pack inválido: falta hires.txt"); return; }
+            File dest=new File(parent,base(target));
+            File old=new File(parent,".old-"+System.nanoTime());
+            boolean movedOld=!dest.exists()||dest.renameTo(old);
+            if(!movedOld||!staged.renameTo(dest)){
+                if(movedOld&&old.exists()&&!dest.exists())old.renameTo(dest);
+                deleteTree(staged);
+                toast("No se pudo instalar el HD pack (el anterior se conserva)");
+                return;
+            }
+            deleteTree(old);
+            Extras.unlock(this,"pack");
+            toast("HD pack importado ✓ para "+base(target));
+        }finally{ deleteTree(tmp); }
     }
     File findFile(File d,String name,int depth){
         if(depth>4||d==null)return null;
@@ -846,17 +1052,56 @@ public class MainActivity extends Activity {
     }
     void saveRom(String name,InputStream in) throws IOException {
         File dir=new File(romsDir(),isSnes(new File(name))?"snes":"nes"); dir.mkdirs();
-        File out=new File(dir,safe(name));
-        try(OutputStream o=new FileOutputStream(out)){copy(in,o);}
-        if(!lastImported.contains(out.getName())) lastImported.add(out.getName());
+        String clean=safe(name);
+        File tmp=new File(dir,clean+".tmp-"+System.nanoTime());
+        try{
+            long n=copyLimited(in,tmp,32L*1024*1024);
+            if(n==0)throw new IOException("ROM vacía: "+name);
+            // Atómico + sin pisar otra ROM distinta con el mismo nombre
+            // (p. ej. al escanear subcarpetas): si ya existe una con otro
+            // tamaño se guarda como "nombre (2).ext". Reimportar la misma
+            // (mismo tamaño) sí reemplaza, de golpe y sin dejarla truncada.
+            File dest=new File(dir,clean);
+            if(dest.isFile()&&dest.length()!=n){
+                String b=base(new File(clean));
+                String ext=clean.substring(clean.lastIndexOf('.'));
+                for(int i=2;i<100;i++){
+                    File cand=new File(dir,b+" ("+i+")"+ext);
+                    if(!cand.isFile()||cand.length()==n){ dest=cand; break; }
+                }
+            }
+            moveAtomic(tmp,dest);
+            if(!lastImported.contains(dest.getName())) lastImported.add(dest.getName());
+        }finally{ if(tmp.exists())tmp.delete(); }
     }
-    void saveCover(String name,InputStream in) throws IOException {
-        File dir=new File(getFilesDir(),"covers"); dir.mkdirs();
+    boolean saveCover(String name,InputStream in) throws IOException {
         String b=name.substring(0,name.lastIndexOf('.'));
-        Bitmap bmp=BitmapFactory.decodeStream(in); if(bmp==null)return;
-        try(OutputStream o=new FileOutputStream(new File(dir,safe(b)+".png"))){
-            bmp.compress(Bitmap.CompressFormat.PNG,100,o);
-        }
+        return saveCoverTo(new File(getFilesDir(),"covers/"+safe(b)+".png"),in);
+    }
+    boolean saveCoverTo(File dest,InputStream in) throws IOException {
+        // Leer con límite y decodificar reducida: una imagen enorme ya no
+        // puede agotar la memoria ni dejar una carátula a medias.
+        ByteArrayOutputStream bos=new ByteArrayOutputStream();
+        byte[] buf=new byte[8192]; int n; long total=0;
+        while((n=in.read(buf))>0){ total+=n;
+            if(total>16L*1024*1024)return false; bos.write(buf,0,n); }
+        byte[] data=bos.toByteArray(); if(data.length==0)return false;
+        BitmapFactory.Options o=new BitmapFactory.Options(); o.inJustDecodeBounds=true;
+        BitmapFactory.decodeByteArray(data,0,data.length,o);
+        if(o.outWidth<=0||o.outHeight<=0)return false;
+        int sample=1; while(o.outWidth/sample>512||o.outHeight/sample>640)sample*=2;
+        o.inJustDecodeBounds=false; o.inSampleSize=sample;
+        Bitmap bmp=BitmapFactory.decodeByteArray(data,0,data.length,o);
+        if(bmp==null)return false;
+        dest.getParentFile().mkdirs();
+        File tmp=new File(dest.getParentFile(),dest.getName()+".tmp-"+System.nanoTime());
+        try{
+            boolean ok;
+            try(OutputStream out=new FileOutputStream(tmp)){
+                ok=bmp.compress(Bitmap.CompressFormat.PNG,100,out); }
+            if(!ok||tmp.length()==0)return false;
+            moveAtomic(tmp,dest); return true;
+        }finally{ if(tmp.exists())tmp.delete(); bmp.recycle(); }
     }
     void applyPatchFile(Uri u) throws Exception {
         if(coverTarget==null)return;
@@ -868,25 +1113,25 @@ public class MainActivity extends Activity {
         String ext=coverTarget.getName().substring(coverTarget.getName().lastIndexOf('.'));
         File dir=new File(romsDir(),isSnes(coverTarget)?"snes":"nes"); dir.mkdirs();
         File dest=new File(dir,safe(base(coverTarget)+" (parcheado)"+ext));
-        try(OutputStream o=new FileOutputStream(dest)){o.write(out);}
+        EmulatorActivity.writeAll(dest,out);
         if(!lastImported.contains(dest.getName())) lastImported.add(dest.getName());
         coverTarget=null; Extras.unlock(this,"patch");
         toast("ROM parcheada creada: "+dest.getName()+" (original intacta)");
     }
-    void importCover(Uri u) throws IOException {
-        if(coverTarget==null)return;
+    boolean importCover(Uri u) throws IOException {
+        if(coverTarget==null)return false;
+        File target=coverTarget; coverTarget=null;
         try(InputStream in=getContentResolver().openInputStream(u)){
-            Bitmap bmp=BitmapFactory.decodeStream(in); if(bmp==null)return;
-            File dir=new File(getFilesDir(),"covers"); dir.mkdirs();
-            try(OutputStream o=new FileOutputStream(new File(dir,base(coverTarget)+".png"))){
-                bmp.compress(Bitmap.CompressFormat.PNG,100,o);
-            }
+            if(in==null)return false;
+            boolean ok=saveCoverTo(
+                new File(getFilesDir(),"covers/"+base(target)+".png"),in);
+            if(ok)coverCache.evictAll();
+            return ok;
         }
-        coverTarget=null;
     }
     void scanTreeAsync(Uri tree){
         setDrawer(false,false); // biblioteca visible detrás: nunca pantalla negra
-        scanCancel=false; scanSeen=0; scanImported=0; scanErrors=0;
+        scanCancel=false; scanSeen=0; scanImported=0; scanErrors=0; scanSkipped=0;
         LinearLayout box=new LinearLayout(this); box.setOrientation(LinearLayout.VERTICAL);
         box.setPadding(dp(22),dp(18),dp(22),dp(10));
         box.setBackground(roundBg(Color.rgb(27,25,37),Color.rgb(90,72,40)));
@@ -916,12 +1161,15 @@ public class MainActivity extends Activity {
                 if(scanDialog!=null&&scanDialog.isShowing())scanDialog.dismiss();
                 scanDialog=null;
                 if(isFinishing())return;
-                if(scanCancel) toast("Escaneo cancelado · "+scanImported+" ROMs importadas");
+                String detail=" · revisados "+scanSeen
+                    +(scanSkipped>0?" · "+scanSkipped+" omitidos (vacíos/sin ROMs)":"")
+                    +(scanErrors>0?" · "+scanErrors+" con error":"");
+                if(scanCancel) toast("Escaneo cancelado · "+scanImported+" importadas"+detail);
                 else if(System.currentTimeMillis()>deadline)
-                    toast("Escaneo detenido por tiempo (3 min) · "+scanImported+" importadas · revisa la carpeta");
-                else if(err!=null) toast("Error escaneando carpeta: "+err);
-                else toast("Escaneo: "+scanImported+" ROMs importadas"
-                    +(scanErrors>0?" · "+scanErrors+" archivos con error":""));
+                    toast("Escaneo detenido por tiempo (3 min) · "+scanImported+" importadas"+detail);
+                else if(err!=null) toast("Error escaneando carpeta: "+err
+                    +" · "+scanImported+" importadas"+detail);
+                else toast("Escaneo listo: "+scanImported+" importadas"+detail);
                 if(scanImported>0) showImported(); else refresh();
             });
         },"orange-scan").start();
@@ -950,7 +1198,10 @@ public class MainActivity extends Activity {
                             scanProgress.setText("Revisados "+seen+" · importadas "+imp+"\n"+nm); });
                     }
                     Uri doc=DocumentsContract.buildDocumentUriUsingTree(tree,id);
-                    try{ scanImported+=importUri(doc); }
+                    // Nombre conocido del cursor: sin re-consultar (si la
+                    // consulta fallaba todo se importaba como "rom.nes")
+                    try{ int got=importUri(doc,name);
+                        if(got>0)scanImported+=got; else scanSkipped++; }
                     catch(Exception e){ scanErrors++; }
                 }
             }
@@ -960,6 +1211,9 @@ public class MainActivity extends Activity {
         if(firstResume){ firstResume=false; return; } // onCreate ya carga la biblioteca
         if(list!=null) refresh(this::scrollToHighlight); }
     @Override protected void onDestroy(){
+        scanCancel=true; // no seguir importando con la pantalla destruida
+        if(scanDialog!=null&&scanDialog.isShowing())scanDialog.dismiss();
+        scanDialog=null;
         if(pendingFilter!=null) ui.removeCallbacks(pendingFilter);
         coverExec.shutdownNow(); super.onDestroy(); }
 }

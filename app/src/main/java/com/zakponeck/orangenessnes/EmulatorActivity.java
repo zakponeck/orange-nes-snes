@@ -12,10 +12,34 @@ import java.nio.*;
 import java.util.*;
 import java.net.*;
 import java.nio.charset.StandardCharsets;
+import java.util.concurrent.locks.LockSupport;
 
 public class EmulatorActivity extends Activity {
     File rom; boolean snes, running, editMode, muted, smooth=true;
     volatile boolean paused; // en segundo plano no emula ni suena (batería)
+    volatile int dialogDepth=0; volatile boolean focusPaused=false;
+    LinearLayout editBar;
+    // Pausa real con menú/diálogos/editar controles (antes el juego seguía
+    // corriendo detrás del menú). En multijugador no se pausa: desincroniza.
+    boolean effectivePaused(){ return paused
+        ||((focusPaused||dialogDepth>0||editMode)&&mpMode==0); }
+    AlertDialog showDlg(AlertDialog.Builder b){
+        dialogDepth++; AlertDialog d=b.create();
+        d.setOnDismissListener(x->{ dialogDepth=Math.max(0,dialogDepth-1);
+            Native.clearAudio(); });
+        d.show(); return d;
+    }
+    void clearAllButtons(){ // ningún botón queda pegado al abrir menú/pausar/rotar
+        java.util.Arrays.fill(localBtn,false); remoteMask=0;
+        aiming=false; aimCursor=false;
+        for(PadView pv:pad.values()){ pv.pressed=false;
+            java.util.Arrays.fill(pv.dirs,false); pv.invalidate(); }
+        for(int port=0;port<4;port++)for(int i=0;i<16;i++)
+            Native.setButtonPort(port,i,false);
+        if(peripheral==2){ Native.setPointer(0,0,false);
+            Native.setLightgun(Math.round(aimX*255),Math.round(aimY*239),
+                false,false,gunTurbo,gunPause); }
+    }
     double speed=1; long startedAt;
     GameView view; FrameLayout root; SharedPreferences prefs;
     int insetL,insetT,insetR,insetB; // zona segura: los controles nunca quedan bajo barras/corte
@@ -34,7 +58,8 @@ public class EmulatorActivity extends Activity {
     float aimX=.5f, aimY=.5f; boolean aiming=false, aimCursor=false;
     final Map<Integer,Integer> padPorts=new HashMap<>(); // mando físico -> jugador 0..3
     // MP4
-    volatile boolean recording=false; final List<Bitmap> recFrames=new ArrayList<>();
+    volatile boolean recording=false; int recMode=0; // 0=MP4 1=GIF
+    final List<Bitmap> recFrames=new ArrayList<>();
     static final Object LOCK=new Object();
 
     // kind: 0=círculo, 1=pastilla, 2=d-pad (una sola cruz), 3=círculo pequeño
@@ -58,13 +83,43 @@ public class EmulatorActivity extends Activity {
                   d.add(new Def("R",Native.R,.91f,.30f,84,48,1,GREY)); }
         return d;
     }
-    // v11: posiciones nuevas; se descartan las del diseño cuadrado anterior
-    String key(){ return "v11_"+(snes?"snes_":"nes_")+(getResources().getConfiguration().orientation); }
+    // v11: posiciones nuevas; se descartan las del diseño cuadrado anterior.
+    // Controles por juego (opcional): cada juego guarda su propio diseño;
+    // si no, se comparte por sistema+orientación como hasta ahora.
+    boolean padPerGame=false;
+    String key(){ return (padPerGame?"v11_game_"+rom.getName()+"_":"v11_")
+        +(snes?"snes_":"nes_")+(getResources().getConfiguration().orientation); }
+    void togglePadPerGame(){
+        if(!padPerGame){
+            // Copiar el diseño actual como punto de partida del juego
+            SharedPreferences.Editor e=prefs.edit();
+            String from="v11_"+(snes?"snes_":"nes_")
+                +getResources().getConfiguration().orientation;
+            String to="v11_game_"+rom.getName()+"_"+(snes?"snes_":"nes_")
+                +getResources().getConfiguration().orientation;
+            for(Def d:defs())for(String suf:new String[]{"_x_","_y_","_s_"}){
+                String fk=from+suf+d.name;
+                if(prefs.contains(fk)&&!prefs.contains(to+suf+d.name))
+                    e.putFloat(to+suf+d.name,prefs.getFloat(fk,0f)); }
+            e.apply();
+        }
+        padPerGame=!padPerGame;
+        prefs.edit().putBoolean("pad_pergame_"+rom.getName(),padPerGame).apply();
+        clearAllButtons(); buildPad();
+        toast(padPerGame?"🎛 Controles solo para este juego ✓"
+            :"🎛 Controles compartidos por sistema");
+    }
     float dp(float v){ return v*getResources().getDisplayMetrics().density; }
 
     @Override protected void onCreate(Bundle b){
         super.onCreate(b); prefs=getSharedPreferences("orange",MODE_PRIVATE);
-        rom=new File(getIntent().getStringExtra("rom")); snes=getIntent().getBooleanExtra("snes",false);
+        String romPath=getIntent()==null?null:getIntent().getStringExtra("rom");
+        if(romPath==null||!new File(romPath).isFile()){
+            Toast.makeText(this,"Juego no encontrado",Toast.LENGTH_LONG).show();
+            finish(); return; }
+        rom=new File(romPath); snes=getIntent().getBooleanExtra("snes",false);
+        Extras.dialogHook=open->{ if(open)dialogDepth++;
+            else dialogDepth=Math.max(0,dialogDepth-1); };
         root=new FrameLayout(this); root.setBackgroundColor(Color.BLACK);
         view=new GameView(this); root.addView(view,new FrameLayout.LayoutParams(-1,-1));
         root.setOnApplyWindowInsetsListener((v,in)->{
@@ -81,6 +136,7 @@ public class EmulatorActivity extends Activity {
         root.addOnLayoutChangeListener((v,l,t,r,bt,ol,ot,or,ob)->{
             if(r-l!=or-ol||bt-t!=ob-ot)layoutPad(); }); // rotación: controles en zona segura
         setContentView(root);
+        padPerGame=prefs.getBoolean("pad_pergame_"+rom.getName(),false);
         buildPad();
         if(!loadCore()){ toast("No se pudo cargar el núcleo"); finish(); return; }
         volume=prefs.getInt("vol_"+rom.getName(),100);
@@ -99,7 +155,7 @@ public class EmulatorActivity extends Activity {
         String lib=getApplicationInfo().nativeLibraryDir+(snes?"/libbsnes.so":"/libfceumm.so");
         synchronized(LOCK){
             if(!Native.loadCore(lib,sys.getAbsolutePath(),save.getAbsolutePath()))return false;
-            if(!Native.loadGame(rom.getAbsolutePath()))return false;
+            if(!Native.loadGame(rom.getAbsolutePath())){ Native.unload(); return false; }
             peripheral=prefs.getInt("peripheral_"+rom.getName(),0);
             applyPeripheral();
             File sav=new File(save,MainActivity.base(rom)+".sav");
@@ -130,13 +186,13 @@ public class EmulatorActivity extends Activity {
         String[] opts={"🎮 Normal · 2 jugadores",
             snes?"👥 Multitap · hasta 4 mandos":"👥 Four Score · hasta 4 mandos",
             snes?"🎯 Super Scope · toca la pantalla para apuntar/disparar":"🎯 Zapper · toca la pantalla para apuntar/disparar"};
-        new AlertDialog.Builder(this).setTitle("Periférico · "+(snes?"SNES":"NES"))
+        showDlg(new AlertDialog.Builder(this).setTitle("Periférico · "+(snes?"SNES":"NES"))
             .setSingleChoiceItems(opts,peripheral,(d,w)->{
                 peripheral=w; prefs.edit().putInt("peripheral_"+rom.getName(),w).apply();
                 synchronized(LOCK){applyPeripheral();Native.reset();}
                 d.dismiss();
                 toast(peripheralName()+" ✓"+(w==1?" · conecta mandos Bluetooth/USB":w==2?" · toca la imagen; 2º dedo = cursor (Scope)":""));
-            }).show();
+            }));
     }
     String packStatus(){
         if(snes){
@@ -184,6 +240,28 @@ public class EmulatorActivity extends Activity {
             lp.leftMargin=clamp(Math.round(t[0]*W-w/2f),insetL,Math.max(insetL,W-insetR-w));
             lp.topMargin=clamp(Math.round(t[1]*H-h/2f),insetT,Math.max(insetT,H-insetB-h));
             btn.setLayoutParams(lp);
+        }
+        // SELECT/START nunca se solapan, ni tras moverlos/redimensionarlos:
+        // si se cruzan se separan a izquierda/derecha dentro de la zona segura.
+        PadView sel=pad.get("SELECT"), sta=pad.get("START");
+        if(sel!=null&&sta!=null){
+            FrameLayout.LayoutParams a=(FrameLayout.LayoutParams)sel.getLayoutParams();
+            FrameLayout.LayoutParams b=(FrameLayout.LayoutParams)sta.getLayoutParams();
+            boolean overlapX=a.leftMargin<b.leftMargin+b.width
+                &&b.leftMargin<a.leftMargin+a.width;
+            boolean overlapY=a.topMargin<b.topMargin+b.height
+                &&b.topMargin<a.topMargin+a.height;
+            if(overlapX&&overlapY){
+                int mid=(a.leftMargin+a.width/2+b.leftMargin+b.width/2)/2;
+                a.leftMargin=clamp(mid-a.width-Math.round(dp(4)),insetL,
+                    Math.max(insetL,W-insetR-a.width));
+                b.leftMargin=clamp(mid+Math.round(dp(4)),insetL,
+                    Math.max(insetL,W-insetR-b.width));
+                if(a.leftMargin+a.width>b.leftMargin){ // pantalla muy estrecha
+                    a.leftMargin=insetL;
+                    b.leftMargin=Math.max(insetL,W-insetR-b.width); }
+                sel.setLayoutParams(a); sta.setLayoutParams(b);
+            }
         }
     }
     static int clamp(int v,int a,int b){return Math.max(a,Math.min(b,v));}
@@ -328,10 +406,13 @@ public class EmulatorActivity extends Activity {
                     setDirs(false,false,false,false);
                 return true;
             }
-            if(def.id==-1){ if(act==MotionEvent.ACTION_DOWN){pressed=true;invalidate();menu();}
+            if(def.id==-1){ if(act==MotionEvent.ACTION_DOWN){pressed=true;invalidate();
+                    // el UP llega al diálogo, no aquí: sin esto ☰ quedaba pegado
+                    menu(); pressed=false; invalidate(); }
                 else if(act==MotionEvent.ACTION_UP||act==MotionEvent.ACTION_CANCEL){pressed=false;invalidate();}
                 return true; }
-            if(def.id==-2){ if(act==MotionEvent.ACTION_DOWN){pressed=true;invalidate();doRewind();}
+            if(def.id==-2){ if(act==MotionEvent.ACTION_DOWN){pressed=true;invalidate();
+                    doRewind(); pressed=false; invalidate(); }
                 else if(act==MotionEvent.ACTION_UP||act==MotionEvent.ACTION_CANCEL){pressed=false;invalidate();}
                 return true; }
             if(act==MotionEvent.ACTION_DOWN){pressed=true;invalidate();
@@ -368,25 +449,30 @@ public class EmulatorActivity extends Activity {
 
     void startGame(){
         gameThread=new Thread(()->{
+            // Ritmo real del núcleo: NTSC ~60.099 fps, PAL ~50.007 fps.
+            // Antes era fijo a 60: los juegos PAL iban ~20% rápidos y el
+            // audio se desbordaba/quedaba corto.
+            double fps=Native.fps(); if(!(fps>30&&fps<80))fps=60;
+            long period=(long)(1_000_000_000.0/fps);
+            int rewindEvery=Math.max(60,(int)Math.round(fps*3));
             long next=System.nanoTime();
             while(running){
-                if(paused){ try{Thread.sleep(60);}catch(Exception ignored){}
+                if(effectivePaused()){ try{Thread.sleep(50);}catch(Exception ignored){}
                     next=System.nanoTime(); continue; }
+                int frames=speed>=4?4:speed>=2?2:1;
                 synchronized(LOCK){
-                    Native.runFrame();
-                    if(speed>=2)Native.runFrame();
-                    if(speed>=4){Native.runFrame();Native.runFrame();}
-                    frameCount++;
-                    if(frameCount%180==0){ // rewind cada 3 s: menos tirones al serializar
+                    for(int i=0;i<frames;i++)Native.runFrame();
+                    frameCount+=frames;
+                    if(frameCount%rewindEvery<frames){ // rewind cada ~3 s reales
                         byte[] s=Native.serialize();
                         if(s!=null){ rewind.addLast(s); while(rewind.size()>10)rewind.removeFirst(); }
                     }
                 }
                 view.postInvalidate();
-                next+= (long)(16_666_667/Math.min(speed,1));
-                long sleep=(next-System.nanoTime())/1_000_000;
-                if(sleep>0) try{Thread.sleep(sleep);}catch(Exception ignored){}
-                else next=System.nanoTime();
+                next+=(long)(period/Math.min(speed,1.0));
+                long wait=next-System.nanoTime();
+                if(wait>0)LockSupport.parkNanos(wait); // preciso, sin truncar a ms
+                else if(wait<-period*4)next=System.nanoTime(); // sin espiral de catch-up
             }
         }); gameThread.start();
     }
@@ -402,11 +488,30 @@ public class EmulatorActivity extends Activity {
             .setBufferSizeInBytes(Math.max(min,16384)).build();
         audio.play();
         audioThread=new Thread(()->{ short[] buf=new short[4096];
-            while(running){ if(paused){ try{Thread.sleep(60);}catch(Exception ignored){} continue; }
-                int n=Native.drainAudio(buf);
-                if(n>0&&!muted){ if(volume<100)for(int i=0;i<n;i++)buf[i]=(short)(buf[i]*volume/100);
-                    audio.write(buf,0,n); }
-                else try{Thread.sleep(8);}catch(Exception ignored){} }
+            short[] out=new short[8192];
+            while(running){
+                if(effectivePaused()){ Native.clearAudio();
+                    try{Thread.sleep(50);}catch(Exception ignored){} continue; }
+                int n=Native.drainAudio(buf); // pares L/R completos
+                if(n<=0){ try{Thread.sleep(5);}catch(Exception ignored){} continue; }
+                if(muted)continue; // drenar y descartar: sin acumular retraso
+                // Velocidad ≠1: el núcleo genera más/menos audio por segundo.
+                // Decimar (2x/4x) o duplicar (0.5x) pares mantiene tiempo real
+                // sin que el buffer crezca hasta sonar con ~0.7 s de retraso.
+                int m=0;
+                if(speed>=2){ int step=speed>=4?4:2;
+                    for(int i=0;i+1<n;i+=2*step){out[m++]=buf[i];out[m++]=buf[i+1];}
+                }else if(speed<1){
+                    for(int i=0;i+1<n&&m+3<out.length;i+=2){
+                        out[m++]=buf[i];out[m++]=buf[i+1];
+                        out[m++]=buf[i];out[m++]=buf[i+1]; }
+                }else{ System.arraycopy(buf,0,out,0,n); m=n; }
+                if(volume<100)for(int i=0;i<m;i++)out[i]=(short)(out[i]*volume/100);
+                if(m>0&&audio!=null){
+                    int wrote=audio.write(out,0,m);
+                    if(wrote<0)try{Thread.sleep(20);}catch(Exception ignored){}
+                }
+            }
         }); audioThread.start();
     }
     class GameView extends View{
@@ -444,9 +549,10 @@ public class EmulatorActivity extends Activity {
                 cp.setStyle(Paint.Style.FILL); cv.drawCircle(cx,cy,dp(2.5f),cp);
             }
             drawShader(cv,x,y,dw,dh);
-            if(recording&&(frameCount%4==0)&&recFrames.size()<150){
+            int recEvery=recMode==1?6:4, recMax=recMode==1?50:150;
+            if(recording&&(frameCount%recEvery==0)&&recFrames.size()<recMax){
                 try{recFrames.add(bmp.copy(Bitmap.Config.ARGB_8888,false));}catch(Exception ignored){}
-                if(recFrames.size()>=150)stopRecording();
+                if(recFrames.size()>=recMax)stopRecording();
             }
         }
         @Override public boolean onTouchEvent(MotionEvent ev){
@@ -508,18 +614,21 @@ public class EmulatorActivity extends Activity {
         cv.drawBitmap(shaderBmp,x,y,shaderPaint);
     }
     void menu(){
+        clearAllButtons(); Native.clearAudio();
         String[] items={"💾 Guardar estado","📂 Cargar estado","↺ Reiniciar juego","↶ Rewind (30 s)","🎮 Editar controles",
             "🧩 Cheats","⏩ Velocidad: "+speed+"x",muted?"🔊 Activar sonido":"🔇 Silenciar",
             "🔊 Volumen del juego: "+volume+"%",
             smooth?"Filtro: suave":"Filtro: píxel",
             "🎨 Skin: "+SKINS[skin],"✨ Shader: "+SHADERS[shader],
             "👥 Multijugador WiFi"+(mpMode==1?" (anfitrión P1)":mpMode==2?" (invitado P2)":""),
-            recording?"⏹ Detener grabación MP4":"🎬 Grabar MP4 (10 s)",
+            recording?"⏹ Detener grabación":"🎬 Grabar MP4 (10 s)",
+            "🎞 Grabar GIF (5 s)",
+            padPerGame?"🎛 Controles: solo este juego ✓":"🎛 Controles: compartidos (toca = por juego)",
             "🎯 Periférico: "+peripheralName(),
             snes?"💿 MSU-1: estado":"🖼 HD pack: estado",
             "🏅 RetroAchievements",
             "📝 Notas y guía","📷 Captura","Salir"};
-        new AlertDialog.Builder(this).setTitle(MainActivity.base(rom)+" · "+(snes?"SNES":"NES"))
+        showDlg(new AlertDialog.Builder(this).setTitle(MainActivity.base(rom)+" · "+(snes?"SNES":"NES"))
             .setItems(items,(d,w)->{
                 if(w==0)slots(true); else if(w==1)slots(false); else if(w==3)doRewind();
                 else if(w==4)editControls(); else if(w==5)cheats();
@@ -530,67 +639,74 @@ public class EmulatorActivity extends Activity {
                 else if(w==10)pickSkin();
                 else if(w==11)pickShader();
                 else if(w==12)multiplayer();
-                else if(w==13){if(recording)stopRecording();else startRecording();}
-                else if(w==14)pickPeripheral();
-                else if(w==15)new AlertDialog.Builder(this)
+                else if(w==13){if(recording)stopRecording();else startRecording(0);}
+                else if(w==14){if(recording)stopRecording();else startRecording(1);}
+                else if(w==15)togglePadPerGame();
+                else if(w==16)pickPeripheral();
+                else if(w==17)showDlg(new AlertDialog.Builder(this)
                     .setTitle(snes?"💿 MSU-1":"🖼 HD pack").setMessage(packStatus())
-                    .setPositiveButton("OK",null).show();
-                else if(w==16)Extras.raPanel(this,rom);
-                else if(w==17)Extras.notes(this,rom);
-                else if(w==18)screenshot();
+                    .setPositiveButton("OK",null));
+                else if(w==18)Extras.raPanel(this,rom);
+                else if(w==19)Extras.notes(this,rom);
+                else if(w==20)screenshot();
                 else if(w==2)confirmReset();
                 else finish();
-            }).show();
+            }));
     }
 
     void confirmReset(){
-        new AlertDialog.Builder(this).setTitle("Reiniciar juego")
+        showDlg(new AlertDialog.Builder(this).setTitle("Reiniciar juego")
             .setMessage("El juego vuelve a empezar desde cero sin cerrar la app. "
                 +"Tu partida guardada (.sav) y tus estados guardados se conservan, "
                 +"pero el progreso no guardado se pierde.")
             .setPositiveButton("Reiniciar",(d,w)->{
                 synchronized(LOCK){
-                    rewind.clear(); java.util.Arrays.fill(localBtn,false); remoteMask=0;
-                    for(PadView pv:pad.values()){pv.pressed=false;java.util.Arrays.fill(pv.dirs,false);pv.invalidate();}
-                    for(int port=0;port<4;port++)for(int i=0;i<16;i++)Native.setButtonPort(port,i,false);
+                    rewind.clear(); clearAllButtons(); Native.clearAudio();
                     Native.reset();
                 }
                 toast("Juego reiniciado");
             })
-            .setNegativeButton("Cancelar",null).show();
+            .setNegativeButton("Cancelar",null));
     }
     void volumeDialog(){
         SeekBar sb=new SeekBar(this); sb.setMax(100); sb.setProgress(volume); sb.setMinimumHeight((int)dp(52));
-        new AlertDialog.Builder(this).setTitle("🔊 Volumen de "+MainActivity.base(rom)).setView(sb)
+        showDlg(new AlertDialog.Builder(this).setTitle("🔊 Volumen de "+MainActivity.base(rom)).setView(sb)
             .setPositiveButton("Guardar",(d,w)->{volume=sb.getProgress();muted=false;
                 prefs.edit().putInt("vol_"+rom.getName(),volume).apply();
                 toast("Volumen "+volume+"%");})
-            .setNegativeButton("Cancelar",null).show();
+            .setNegativeButton("Cancelar",null));
     }
     void pickSkin(){
-        new AlertDialog.Builder(this).setTitle("🎨 Skin").setItems(SKINS,(d,w)->{
+        showDlg(new AlertDialog.Builder(this).setTitle("🎨 Skin").setItems(SKINS,(d,w)->{
             skin=w; prefs.edit().putInt("skin_"+rom.getName(),skin).apply();
-            applySkinBg(); buildPad(); toast("Skin "+SKINS[skin]);}).show();
+            applySkinBg(); buildPad(); toast("Skin "+SKINS[skin]);}));
     }
     void pickShader(){
-        new AlertDialog.Builder(this).setTitle("✨ Shader").setItems(SHADERS,(d,w)->{
+        showDlg(new AlertDialog.Builder(this).setTitle("✨ Shader").setItems(SHADERS,(d,w)->{
             shader=w; prefs.edit().putInt("shader_"+rom.getName(),shader).apply();
-            toast("Shader "+SHADERS[shader]);}).show();
+            toast("Shader "+SHADERS[shader]);}));
     }
-    void startRecording(){
-        recFrames.clear(); recording=true; toast("🎬 Grabando MP4… (10 s)");
+    void startRecording(){ startRecording(0); }
+    void startRecording(int mode){
+        recMode=mode; recFrames.clear(); recording=true;
+        toast(mode==1?"🎞 Grabando GIF… (5 s)":"🎬 Grabando MP4… (10 s)");
     }
     void stopRecording(){
         if(!recording)return; recording=false;
         List<Bitmap> frames=new ArrayList<>(recFrames); recFrames.clear();
         if(frames.size()<2){toast("Grabación muy corta");return;}
-        toast("Codificando MP4…");
+        final int mode=recMode;
+        toast(mode==1?"Creando GIF…":"Codificando MP4…");
         new Thread(()->{
             File dir=new File(getExternalFilesDir(null),"capturas"); dir.mkdirs();
-            File f=new File(dir,MainActivity.base(rom)+"-"+System.currentTimeMillis()+".mp4");
-            boolean ok=Mp4Encoder.encode(frames,15,f);
-            runOnUiThread(()->{ if(ok){Extras.unlock(this,"shot");
-                toast("MP4: "+f.getAbsolutePath());} else toast("MP4 falló"); });
+            File f=new File(dir,MainActivity.base(rom)+"-"+System.currentTimeMillis()
+                +(mode==1?".gif":".mp4"));
+            boolean ok=mode==1?GifEncoder.encode(frames,10,f)
+                :Mp4Encoder.encode(frames,15,f);
+            if(!ok||f.length()==0)f.delete();
+            runOnUiThread(()->{ if(ok&&f.isFile()){Extras.unlock(this,"shot");
+                toast((mode==1?"GIF: ":"MP4: ")+f.getAbsolutePath());}
+                else toast(mode==1?"GIF falló":"MP4 falló"); });
         }).start();
     }
     // ---------- Multijugador WiFi (mismo juego en ambos teléfonos) ----------
@@ -606,14 +722,14 @@ public class EmulatorActivity extends Activity {
     }
     void multiplayer(){
         if(mpMode!=0){
-            new AlertDialog.Builder(this).setTitle("👥 Multijugador WiFi")
+            showDlg(new AlertDialog.Builder(this).setTitle("👥 Multijugador WiFi")
                 .setMessage(mpMode==1?"Eres anfitrión (P1). Invitado: "+(mpPeer==null?"esperando…":mpPeer.getHostAddress())
                     :"Eres invitado (P2). Anfitrión: "+(mpPeer==null?"?":mpPeer.getHostAddress()))
                 .setPositiveButton("Seguir",null)
-                .setNegativeButton("Salir del multijugador",(d,w)->stopMp()).show();
+                .setNegativeButton("Salir del multijugador",(d,w)->stopMp()));
             return;
         }
-        new AlertDialog.Builder(this).setTitle("👥 Multijugador WiFi")
+        showDlg(new AlertDialog.Builder(this).setTitle("👥 Multijugador WiFi")
             .setMessage("Ambos deben abrir el MISMO juego. Mismo WiFi, sin internet ni servidor.")
             .setItems(new String[]{"Crear sala (soy P1) — mi IP: "+localIp(),
                 "Unirme con IP del anfitrión (soy P2)"},(d,w)->{
@@ -621,13 +737,15 @@ public class EmulatorActivity extends Activity {
                 else{
                     EditText e=new EditText(this); e.setMinHeight((int)dp(52));
                     e.setHint("IP del anfitrión, ej. 192.168.1.50");
-                    new AlertDialog.Builder(this).setTitle("Unirme").setView(e)
+                    showDlg(new AlertDialog.Builder(this).setTitle("Unirme").setView(e)
                         .setPositiveButton("Conectar",(dd,ww)->startMp(2,e.getText().toString().trim()))
-                        .setNegativeButton("Cancelar",null).show();
+                        .setNegativeButton("Cancelar",null));
                 }
-            }).show();
+            }));
     }
     void startMp(int mode,String hostIp){
+        if(mode==2&&(hostIp==null||hostIp.isEmpty())){
+            toast("Escribe la IP del anfitrión"); return; }
         try{
             mpSock=new DatagramSocket(47633); mpSock.setSoTimeout(500);
             mpMode=mode;
@@ -635,7 +753,9 @@ public class EmulatorActivity extends Activity {
             toast(mode==1?"Sala creada: dile tu IP "+localIp():"Conectando a "+hostIp+"…");
             new Thread(this::mpLoop).start();
             new Thread(this::mpSendLoop).start();
-        }catch(Exception e){ mpMode=0; toast("Multijugador falló: "+e.getMessage()); }
+        }catch(Exception e){ mpMode=0; mpPeer=null;
+            if(mpSock!=null){mpSock.close();mpSock=null;}
+            toast("Multijugador falló: "+e.getMessage()); }
     }
     void stopMp(){
         mpMode=0; mpPeer=null;
@@ -702,8 +822,9 @@ public class EmulatorActivity extends Activity {
                             ByteArrayOutputStream bos=new ByteArrayOutputStream();
                             for(int i=0;i<total;i++)bos.write(stateChunks.get(i));
                             stateChunks.clear(); stateTotal=0;
-                            synchronized(LOCK){Native.unserialize(bos.toByteArray());}
-                            runOnUiThread(()->{Extras.unlock(this,"multi");
+                            boolean okSync;
+                            synchronized(LOCK){okSync=Native.unserialize(bos.toByteArray());}
+                            if(okSync)runOnUiThread(()->{Extras.unlock(this,"multi");
                                 toast("👥 Sincronizado con anfitrión");});
                         }
                     }
@@ -717,18 +838,20 @@ public class EmulatorActivity extends Activity {
         String[] names=new String[10];
         for(int i=0;i<10;i++){File f=new File(stateDir(),(i+1)+".state");
             names[i]="Slot "+(i+1)+(f.isFile()?" · "+new Date(f.lastModified()):" · vacío");}
-        new AlertDialog.Builder(this).setTitle(save?"Guardar estado":"Cargar estado")
+        showDlg(new AlertDialog.Builder(this).setTitle(save?"Guardar estado":"Cargar estado")
             .setItems(names,(d,w)->{
                 File f=new File(stateDir(),(w+1)+".state");
                 try{
                     if(save){ byte[] s; synchronized(LOCK){s=Native.serialize();}
-                        if(s==null){toast("El núcleo no pudo guardar");return;}
+                        if(s==null||s.length==0){toast("El núcleo no pudo guardar");return;}
                         writeAll(f,s); saveThumb(w+1); Extras.unlock(this,"state"); toast("Guardado slot "+(w+1)); }
-                    else if(f.isFile()){ synchronized(LOCK){Native.unserialize(readAll(f));}
-                        toast("Cargado slot "+(w+1)); }
+                    else if(f.isFile()){ boolean ok;
+                        synchronized(LOCK){ok=Native.unserialize(readAll(f));}
+                        if(ok){ Native.clearAudio(); toast("Cargado slot "+(w+1)); }
+                        else toast("Ese estado no se pudo cargar (dañado o de otro juego)"); }
                     else toast("Slot vacío");
                 }catch(Exception e){toast("Error: "+e.getMessage());}
-            }).show();
+            }));
     }
     void saveThumb(int slot){
         try{ if(view.bmp!=null) try(OutputStream o=new FileOutputStream(
@@ -738,10 +861,13 @@ public class EmulatorActivity extends Activity {
     void doRewind(){
         byte[] s=rewind.pollLast();
         if(s==null){toast("Rewind aún sin datos");return;}
-        synchronized(LOCK){Native.unserialize(s);} toast("↶ Rewind");
+        boolean ok; synchronized(LOCK){ok=Native.unserialize(s);}
+        if(ok){Native.clearAudio();toast("↶ Rewind");}
+        else toast("Rewind no se pudo aplicar");
     }
     void editControls(){
-        editMode=true; toast("Arrastra botones · pellizca para tamaño · pulsa Listo para terminar");
+        // Antes el diálogo modal bloqueaba arrastrar los botones y "Listo"
+        // apagaba el modo edición: mover/redimensionar era imposible.
         LinearLayout col=new LinearLayout(this); col.setOrientation(LinearLayout.VERTICAL);
         TextView t=new TextView(this); t.setText("Tamaño general"); col.addView(t);
         SeekBar size=new SeekBar(this); size.setMax(100); size.setMinimumHeight((int)dp(52));
@@ -749,17 +875,53 @@ public class EmulatorActivity extends Activity {
         TextView t2=new TextView(this); t2.setText("Opacidad"); col.addView(t2);
         SeekBar alpha=new SeekBar(this); alpha.setMax(100); alpha.setMinimumHeight((int)dp(52));
         alpha.setProgress((int)(prefs.getFloat("pad_alpha",.92f)*100)); col.addView(alpha);
-        new AlertDialog.Builder(this).setTitle("Editar controles").setView(col)
-            .setPositiveButton("Listo",(d,w)->{editMode=false;
+        showDlg(new AlertDialog.Builder(this).setTitle("Editar controles").setView(col)
+            .setPositiveButton("Mover botones",(d,w)->{
                 prefs.edit().putFloat("pad_size",Math.max(.5f,size.getProgress()/50f))
                     .putFloat("pad_alpha",Math.max(.2f,alpha.getProgress()/100f)).apply();
-                buildPad();})
-            .setNeutralButton("Restablecer",(d,w)->{editMode=false;
-                SharedPreferences.Editor e=prefs.edit();
-                for(String k:new ArrayList<>(prefs.getAll().keySet()))
-                    if(k.startsWith(key()+"_"))e.remove(k);
-                e.apply(); buildPad();})
-            .setOnCancelListener(d->editMode=false).show();
+                buildPad(); enterEditMode(); })
+            .setNeutralButton("Restablecer posiciones",(d,w)->{
+                resetPadPositions(); buildPad(); enterEditMode(); })
+            .setNegativeButton("Cancelar",null));
+    }
+    void resetPadPositions(){
+        SharedPreferences.Editor e=prefs.edit();
+        for(String k:new ArrayList<>(prefs.getAll().keySet()))
+            if(k.startsWith(key()+"_"))e.remove(k);
+        e.apply();
+    }
+    void enterEditMode(){
+        editMode=true; clearAllButtons(); Native.clearAudio();
+        if(editBar==null){
+            editBar=new LinearLayout(this); editBar.setOrientation(LinearLayout.HORIZONTAL);
+            editBar.setGravity(Gravity.CENTER_VERTICAL);
+            editBar.setPadding((int)dp(10),(int)dp(4),(int)dp(6),(int)dp(4));
+            editBar.setBackgroundColor(Color.argb(225,27,25,37));
+            TextView hint=new TextView(this);
+            hint.setText("Arrastra botones · pellizca = tamaño");
+            hint.setTextColor(Color.WHITE); hint.setTextSize(13);
+            editBar.addView(hint,new LinearLayout.LayoutParams(-2,-2));
+            Button reset=new Button(this); reset.setText("Restablecer");
+            reset.setAllCaps(false); reset.setMinHeight((int)dp(48));
+            reset.setOnClickListener(v->{ resetPadPositions(); buildPad();
+                root.bringChildToFront(editBar); });
+            editBar.addView(reset);
+            Button done=new Button(this); done.setText("Listo ✓");
+            done.setAllCaps(false); done.setMinHeight((int)dp(48));
+            done.setOnClickListener(v->exitEditMode());
+            editBar.addView(done);
+            FrameLayout.LayoutParams lp=new FrameLayout.LayoutParams(-2,-2,
+                Gravity.TOP|Gravity.CENTER_HORIZONTAL);
+            lp.topMargin=(int)dp(8);
+            root.addView(editBar,lp);
+        }
+        editBar.setVisibility(View.VISIBLE); root.bringChildToFront(editBar);
+        toast("Juego en pausa mientras editas");
+    }
+    void exitEditMode(){
+        editMode=false; clearAllButtons();
+        if(editBar!=null)editBar.setVisibility(View.GONE);
+        buildPad();
     }
     List<String> cheatList(){
         String s=prefs.getString("cheats_"+rom.getName(),"");
@@ -778,22 +940,24 @@ public class EmulatorActivity extends Activity {
         String[] names=new String[list.size()+1];
         for(int i=0;i<list.size();i++)names[i]=(list.get(i).startsWith("!")?"○ ":"● ")+list.get(i).replaceFirst("^!","");
         names[list.size()]="＋ Agregar cheat";
-        new AlertDialog.Builder(this).setTitle(snes?"Cheats SNES (Game Genie / Pro Action Replay)":"Cheats NES (Game Genie)")
+        showDlg(new AlertDialog.Builder(this).setTitle(snes?"Cheats SNES (Game Genie / Pro Action Replay)":"Cheats NES (Game Genie)")
             .setItems(names,(d,w)->{
                 if(w==list.size()){
                     EditText e=new EditText(this); e.setMinHeight((int)dp(52)); e.setHint("Nombre:: CÓDIGO");
-                    new AlertDialog.Builder(this).setTitle("Nuevo cheat").setView(e)
+                    showDlg(new AlertDialog.Builder(this).setTitle("Nuevo cheat").setView(e)
                         .setPositiveButton("Agregar",(dd,ww)->{
                             String v=e.getText().toString().trim();
                             if(!v.contains("::"))v="Cheat:: "+v;
+                            if(v.split("::",2)[1].trim().isEmpty()){
+                                toast("Escribe el código del cheat"); return; }
                             list.add(v); saveCheats(list); cheats(); })
-                        .setNegativeButton("Cancelar",null).show();
+                        .setNegativeButton("Cancelar",null));
                 } else {
                     String c=list.get(w);
                     list.set(w,c.startsWith("!")?c.substring(1):"!"+c);
                     saveCheats(list); cheats();
                 }
-            }).show();
+            }));
     }
     void saveCheats(List<String> list){
         prefs.edit().putString("cheats_"+rom.getName(),String.join("\n",list)).apply(); Extras.unlock(this,"cheat");
@@ -801,10 +965,13 @@ public class EmulatorActivity extends Activity {
     }
     void screenshot(){
         try{
+            if(view.bmp==null){toast("Captura falló: aún no hay imagen");return;}
             File dir=new File(getExternalFilesDir(null),"capturas"); dir.mkdirs();
             File f=new File(dir,MainActivity.base(rom)+"-"+System.currentTimeMillis()+".png");
+            boolean ok;
             try(OutputStream o=new FileOutputStream(f)){
-                view.bmp.compress(Bitmap.CompressFormat.PNG,100,o); }
+                ok=view.bmp.compress(Bitmap.CompressFormat.PNG,100,o); }
+            if(!ok||f.length()==0){ f.delete(); toast("Captura falló"); return; }
             Extras.unlock(this,"shot"); toast("Captura: "+f.getAbsolutePath());
         }catch(Exception e){toast("Captura falló");}
     }
@@ -814,8 +981,24 @@ public class EmulatorActivity extends Activity {
             while((n=in.read(buf))>0)b.write(buf,0,n); return b.toByteArray(); }
     }
     static void writeAll(File f,byte[] data) throws IOException {
-        f.getParentFile().mkdirs();
-        try(OutputStream o=new FileOutputStream(f)){o.write(data);}
+        // Atómico: temporal en la misma carpeta + rename. Un corte a mitad
+        // nunca deja el estado/.sav anterior truncado.
+        File dir=f.getParentFile(); dir.mkdirs();
+        File tmp=new File(dir,f.getName()+".tmp-"+System.nanoTime());
+        try{
+            try(FileOutputStream o=new FileOutputStream(tmp)){
+                o.write(data); o.flush(); o.getFD().sync(); }
+            if(tmp.length()!=data.length)throw new IOException("escritura incompleta");
+            if(!tmp.renameTo(f)){
+                // rename sobre existente puede fallar en algunos FS
+                File bak=new File(dir,f.getName()+".bak-"+System.nanoTime());
+                boolean movedOld=!f.exists()||f.renameTo(bak);
+                if(!movedOld||!tmp.renameTo(f)){
+                    if(movedOld&&bak.exists()&&!f.exists())bak.renameTo(f);
+                    throw new IOException("no se pudo reemplazar "+f.getName()); }
+                bak.delete();
+            }
+        }finally{ if(tmp.exists())tmp.delete(); }
     }
     void saveRam(){
         try{ byte[] s; synchronized(LOCK){s=Native.getSaveRam();}
@@ -872,16 +1055,24 @@ public class EmulatorActivity extends Activity {
             default:return null;
         }
     }
+    @Override public void onWindowFocusChanged(boolean has){
+        super.onWindowFocusChanged(has);
+        focusPaused=!has; // cortina/diálogo/otra ventana: pausa y sin botones pegados
+        if(!has)clearAllButtons();
+    }
     @Override protected void onResume(){
         super.onResume(); paused=false; startedAt=System.currentTimeMillis();
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        if(audio!=null)try{audio.play();}catch(Exception ignored){}
+        Native.clearAudio(); // sin ráfaga de audio viejo al volver
+        if(audio!=null)try{audio.pause();audio.flush();audio.play();}
+            catch(Exception ignored){}
         layoutPad();
     }
     @Override protected void onPause(){
         super.onPause(); paused=true; // no emular/sonar en segundo plano
+        clearAllButtons(); Native.clearAudio();
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        if(audio!=null)try{audio.pause();}catch(Exception ignored){}
+        if(audio!=null)try{audio.pause();audio.flush();}catch(Exception ignored){}
         saveRam();
         long t=prefs.getLong("time_"+rom.getName(),0)+(System.currentTimeMillis()-startedAt);
         prefs.edit().putLong("time_"+rom.getName(),t).apply(); startedAt=System.currentTimeMillis();
@@ -891,7 +1082,9 @@ public class EmulatorActivity extends Activity {
         if(totalAll>=3600000)Extras.unlock(this,"hour");
     }
     @Override protected void onDestroy(){
-        running=false; paused=true; if(mpMode!=0)stopMp();
+        running=false; paused=true; Extras.dialogHook=null;
+        clearAllButtons(); if(mpMode!=0)stopMp();
+        if(audio!=null)try{audio.pause();audio.flush();}catch(Exception ignored){}
         try{ if(gameThread!=null)gameThread.join(400); }catch(Exception ignored){}
         try{ if(audioThread!=null)audioThread.join(400); }catch(Exception ignored){}
         saveRam(); // con los hilos detenidos: nadie toca el núcleo al descargar
@@ -900,6 +1093,7 @@ public class EmulatorActivity extends Activity {
         super.onDestroy();
     }
     @Override public void onConfigurationChanged(android.content.res.Configuration c){
-        super.onConfigurationChanged(c); buildPad();
+        super.onConfigurationChanged(c); clearAllButtons(); buildPad();
+        if(editBar!=null&&editMode)root.bringChildToFront(editBar);
     }
 }

@@ -79,3 +79,33 @@ Licencias y créditos: `docs/LICENCIAS.md`.
 - **v1.5.2 (pulido):** arranque y biblioteca sin bloquear la pantalla (escaneo de ROMs/estados/MSU-1/HD packs en hilo de fondo, sin doble escaneo al abrir), carátulas decodificadas en segundo plano con placeholder cacheado (scroll sin decodificar ni tocar disco/prefs por fila), búsqueda con espera de 120 ms, favorito instantáneo sin reescanear, táctiles de 48dp en ☰/buscar/filtros/botones/▶/barra lateral y filas/botones de diálogo, diálogos Orange con campos propios redondeados (WebDAV, RetroAchievements, notas), insets con corte de pantalla en biblioteca y juego, barra lateral que recalcula su ancho al rotar y sigue empujando la biblioteca sin tapar portadas. Créditos zakponeck + vargvikernes05@gmail.com.
 - **v1.5.3:** **↺ Reiniciar juego visible arriba** en el menú en juego, justo tras Guardar/Cargar estado, con confirmación: conserva tu partida (.sav) y tus estados guardados; el progreso no guardado se pierde. Reinicia sin cerrar la app y limpia rewind y botones presionados. Créditos zakponeck + vargvikernes05@gmail.com.
 - **v1.5.4:** arreglo de pantalla negra: el puente entrega al núcleo los bytes completos de la ROM junto a su ruta (bsnes-mercury espera datos, no solo ruta), Play abre el juego exacto tocado sin fast-scroll ni gesto de barra lateral (solo ☰ o borde izquierdo), SELECT/START sin solape en vertical. Controles redondos conservados. Créditos zakponeck + vargvikernes05@gmail.com.
+- **v1.5.5:** escaneo de carpeta en segundo plano con progreso y botón
+  cancelar, sin pantalla negra. Créditos zakponeck + vargvikernes05@gmail.com.
+- **v1.5.6 (pulido):** botones ya no quedan pegados (al abrir el menú ☰,
+  pausar, rotar o perder foco se sueltan todos; ☰/↶ no quedan marcados),
+  el juego se pausa de verdad con menú/diálogos/editar controles (antes
+  seguía corriendo detrás; en multijugador no, para no desincronizar) y
+  editar controles por fin permite arrastrar/pellizcar (barra flotante con
+  Listo/Restablecer; el diálogo modal lo bloqueaba), ritmo real del núcleo
+  PAL ~50 fps / NTSC ~60.1 fps (antes fijo a 60: PAL iba rápido), audio sin
+  ráfaga vieja al volver de segundo plano, sin canales intercambiados y
+  ajustado a velocidad 0.5x/2x/4x sin retraso acumulado, estados/rewind/
+  captura/importaciones honestos (si el núcleo o el archivo falla, lo dice;
+  ya no «Cargado» falso), importación/respaldo atómicos (temporal + rename:
+  un corte no trunca ROM/.sav/estado/carátula; restaurar valida todo el ZIP
+  antes de tocar datos; HD pack se cambia de golpe conservando el anterior;
+  escanear no pisa otra ROM distinta con el mismo nombre, se guarda como
+  «(2)»), escaneo con omitidos/errores contados y cancelado al cerrar,
+  SELECT/START separados aunque se muevan, exportar .sav ya no se cruza con
+  exportar respaldo al cancelar, contraseña WebDAV/RetroAchievements no se
+  borra al guardar sin reescribirla, acceso directo abre el juego aunque la
+  biblioteca ya esté abierta. Agregados que faltaban: **🎞 GIF animado
+  (5 s)** propio (GIF89a/LZW, ☰ → Grabar GIF), **🎛 controles por juego**
+  opcional (☰ → Controles; cada juego su diseño, o compartidos por
+  sistema) y **🔄 Buscar actualización** manual en ☰ de la biblioteca
+  (consulta el último Release, solo si la pides, y descarga el APK de la
+  misma firma). Ya tenía: portadas, trucos, shaders CRT/LCD/scanlines,
+  rewind, captura PNG/MP4, respaldo WebDAV/ZIP, estadísticas/logros,
+  skins/temas y multijugador WiFi. Misma firma: instala encima conservando
+  biblioteca, saves, estados y controles. Sin juegos ni BIOS.
+  Créditos zakponeck + vargvikernes05@gmail.com.
