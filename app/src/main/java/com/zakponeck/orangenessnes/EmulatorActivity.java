@@ -15,7 +15,10 @@ import java.nio.charset.StandardCharsets;
 import java.util.concurrent.locks.LockSupport;
 
 public class EmulatorActivity extends Activity {
-    File rom; boolean snes, running, editMode, muted, smooth=true;
+    File rom; boolean snes, running, editMode, muted;
+    // Resolución de presentación global (v1.6.0): ver Presentation.java.
+    // Sustituye al antiguo filtro suave/píxel, que no se guardaba.
+    int presentation=Presentation.DEFAULT;
     volatile boolean paused; // en segundo plano no emula ni suena (batería)
     volatile int dialogDepth=0; volatile boolean focusPaused=false;
     LinearLayout editBar;
@@ -159,6 +162,8 @@ public class EmulatorActivity extends Activity {
 
     @Override protected void onCreate(Bundle b){
         super.onCreate(b); prefs=getSharedPreferences("orange",MODE_PRIVATE);
+        presentation=Presentation.clamp(prefs.getInt(
+            Presentation.PREF_KEY,Presentation.DEFAULT));
         String romPath=getIntent()==null?null:getIntent().getStringExtra("rom");
         if(romPath==null||!new File(romPath).isFile()){
             Toast.makeText(this,"Juego no encontrado",Toast.LENGTH_LONG).show();
@@ -697,6 +702,11 @@ public class EmulatorActivity extends Activity {
         final Paint framePaint=new Paint(); // reutilizado: sin asignaciones por fotograma
         final Paint crossPaint=new Paint(Paint.ANTI_ALIAS_FLAG);
         final RectF dest=new RectF();
+        // Cuadro intermedio de presentación (480p/720p/1080p suave),
+        // reutilizado: sin asignaciones por fotograma.
+        final Paint presentPaint=new Paint(Paint.FILTER_BITMAP_FLAG);
+        final RectF presentDst=new RectF();
+        Bitmap presentBmp; Canvas presentCanvas;
         final ColorMatrixColorFilter satFilter; // creado una vez, no por fotograma
         Bitmap bmp; int bw,bh;
         { ColorMatrix cm=new ColorMatrix(); cm.setSaturation(1.6f);
@@ -708,12 +718,35 @@ public class EmulatorActivity extends Activity {
             int w=wh&0xffff,h=(wh>>16)&0xffff; if(w==0||h==0)return;
             if(bmp==null||bw!=w||bh!=h){bmp=Bitmap.createBitmap(w,h,Bitmap.Config.RGB_565);bw=w;bh=h;}
             buf.rewind(); buf.limit(w*h*2); bmp.copyPixelsFromBuffer(buf);
-            float scale=Math.min((float)getWidth()/w,(float)getHeight()/h);
-            float dw=w*scale,dh=h*scale,x=(getWidth()-dw)/2,y=(getHeight()-dh)/2;
-            Paint p=framePaint; p.reset(); p.setFilterBitmap(smooth);
+            long ds=Presentation.destSize(getWidth(),getHeight(),w,h,presentation);
+            if(ds==0)return;
+            float dw=Presentation.widthOf(ds),dh=Presentation.heightOf(ds);
+            float x=(getWidth()-dw)/2,y=(getHeight()-dh)/2;
+            // Presentación suave: reescalar el cuadro nativo ya dibujado
+            // a 480p/720p/1080p bilineal en un bitmap reutilizado. No es
+            // render interno HD. Original (o cuadro ya mayor, HD pack /
+            // hi-res) se dibuja directo; Original sin suavizar y con
+            // escala entera (píxel perfecto, ver Presentation.destSize).
+            Bitmap shown=bmp;
+            // Suave siempre bilineal al mostrar (también si el cuadro
+            // nativo ya supera el destino y va directo); Original no.
+            boolean filter=presentation>0;
+            long ss=Presentation.scaledSize(w,h,presentation);
+            if(ss!=0){
+                int sw=Presentation.widthOf(ss),sh=Presentation.heightOf(ss);
+                if(presentBmp==null||presentBmp.getWidth()!=sw
+                        ||presentBmp.getHeight()!=sh){
+                    presentBmp=Bitmap.createBitmap(sw,sh,Bitmap.Config.RGB_565);
+                    presentCanvas=new Canvas(presentBmp);
+                }
+                presentDst.set(0,0,sw,sh);
+                presentCanvas.drawBitmap(bmp,null,presentDst,presentPaint);
+                shown=presentBmp;
+            }
+            Paint p=framePaint; p.reset(); p.setFilterBitmap(filter);
             if(shader==4)p.setColorFilter(satFilter);
             dest.set(x,y,x+dw,y+dh);
-            cv.drawBitmap(bmp,null,dest,p);
+            cv.drawBitmap(shown,null,dest,p);
             if(peripheral==2){ // mira Zapper / Super Scope
                 Paint cp=crossPaint;
                 cp.setColor(aiming?Color.YELLOW:Color.argb(200,255,255,255));
@@ -796,7 +829,7 @@ public class EmulatorActivity extends Activity {
         String[] items={"💾 Guardar estado","📂 Cargar estado","↺ Reiniciar juego","↶ Rewind (30 s)","🎮 Editar controles",
             "🧩 Cheats","⏩ Velocidad: "+speed+"x",muted?"🔊 Activar sonido":"🔇 Silenciar",
             "🔊 Volumen del juego: "+volume+"%",
-            smooth?"Filtro: suave":"Filtro: píxel",
+            "🖥 Resolución: "+Presentation.NAMES[presentation],
             "🎨 Skin: "+SKINS[skin],"🕹 Estilo de controles: "+PAD_STYLES[padStyle],"✨ Shader: "+SHADERS[shader],
             "👥 Multijugador WiFi"+(mpMode==1?" (anfitrión P1)":mpMode==2?" (invitado P2)":""),
             recording?"⏹ Detener grabación":"🎬 Grabar MP4 (10 s)",
@@ -813,7 +846,7 @@ public class EmulatorActivity extends Activity {
                 else if(w==6){speed=speed>=4?.5:speed*2;toast("Velocidad "+speed+"x");}
                 else if(w==7)muted=!muted;
                 else if(w==8)volumeDialog();
-                else if(w==9)smooth=!smooth;
+                else if(w==9)pickPresentation();
                 else if(w==10)pickSkin();
                 else if(w==11)pickPadStyle();
                 else if(w==12)pickShader();
@@ -866,6 +899,16 @@ public class EmulatorActivity extends Activity {
                 padStyle=w; prefs.edit().putInt("pad_style_"+rom.getName(),padStyle).apply();
                 clearAllButtons(); buildPad(); d.dismiss();
                 toast("Controles: "+PAD_STYLES[padStyle]);}));
+    }
+    void pickPresentation(){
+        showDlg(new AlertDialog.Builder(this)
+            .setTitle("🖥 Resolución de presentación")
+            .setSingleChoiceItems(Presentation.LABELS,presentation,(d,w)->{
+                presentation=w;
+                prefs.edit().putInt(Presentation.PREF_KEY,w).apply();
+                d.dismiss(); view.invalidate(); // aplicado al momento
+                toast("Resolución: "+Presentation.NAMES[w]+" · "+Presentation.NOTE);
+            }));
     }
     void pickShader(){
         showDlg(new AlertDialog.Builder(this).setTitle("✨ Shader").setItems(SHADERS,(d,w)->{

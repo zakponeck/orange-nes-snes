@@ -551,6 +551,18 @@ public class MainActivity extends Activity {
     boolean hasHdPack(File f){
         return !isSnes(f)&&new File(getFilesDir(),"system/HdPacks/"+base(f)+"/hires.txt").isFile();
     }
+    int presentationMode(){
+        return Presentation.clamp(prefs.getInt(
+            Presentation.PREF_KEY,Presentation.DEFAULT));
+    }
+    void pickPresentation(){
+        new AlertDialog.Builder(this).setTitle("🖥 Resolución de presentación")
+            .setSingleChoiceItems(Presentation.LABELS,presentationMode(),(d,w)->{
+                prefs.edit().putInt(Presentation.PREF_KEY,w).apply();
+                d.dismiss();
+                toast("Resolución: "+Presentation.NAMES[w]+" · "+Presentation.NOTE);
+            }).show();
+    }
     void settings(){
         new AlertDialog.Builder(this).setTitle("⚙ Ajustes")
             .setMessage("Orange NES+SNES v"+appVersion()+"\nCréditos: zakponeck\nvargvikernes05@gmail.com\n\n"+
@@ -560,13 +572,18 @@ public class MainActivity extends Activity {
             "ZIP y ROMs se leen desde tu archivo original sin duplicarlos en datos (☰ → Liberar espacio).\n"+
             "Controles: en el juego, ☰ → Estilo de controles (redondos, cuadrados, pastilla, cristal, sólido retro y palanca analógica) y Editar controles (mover, tamaño y 👁 ocultar/mostrar cada botón uno por uno; el ☰ siempre queda visible).\n"+
             "Periféricos: ☰ → Periférico (multitap/Four Score 4P, Zapper, Super Scope). "+
-            "MSU-1 y HD packs desde el menú del juego en la biblioteca.\n\n"+
+            "MSU-1 y HD packs desde el menú del juego en la biblioteca.\n"+
+            "🖥 Resolución de presentación: "+Presentation.NAMES[presentationMode()]
+            +" (botón de abajo o en el juego, ☰ → Resolución; se guarda y se aplica al momento). "
+            +Presentation.NOTE+"\n\n"+
             "No incluye juegos, ROMs ni BIOS. Usa solo copias de tus propios cartuchos.")
+            .setNeutralButton("🖥 Resolución: "+Presentation.NAMES[presentationMode()],
+                (d,w)->pickPresentation())
             .setPositiveButton("OK",null).show();
     }
     String appVersion(){
         try{ return getPackageManager().getPackageInfo(getPackageName(),0).versionName; }
-        catch(Exception e){ return "1.5.7"; }
+        catch(Exception e){ return "1.6.0"; }
     }
     /** Actualización manual (solo si la pides): consulta el último Release
      *  de GitHub y, si hay versión nueva, ofrece descargar el APK firmado

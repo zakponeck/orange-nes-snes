@@ -12,7 +12,8 @@ Créditos también en la app: barra lateral **☰** → **⚙ Ajustes y crédito
   tamaño/opacidad, perfiles por orientación y sistema, mando físico y teclado.
 - **10 estados** por juego con miniatura, **rewind** de ~30 s, **cheats**
   (Game Genie NES / Game Genie y Pro Action Replay SNES), velocidad
-  0.5x/1x/2x/4x, captura PNG, filtro píxel/suave, sonido con silencio.
+  0.5x/1x/2x/4x, captura PNG, selector de resolución de presentación
+  (Original píxel perfecto / 480p / 720p / 1080p suave bilineal), sonido con silencio.
 - **Sync:** respaldo ZIP de saves/estados/carátulas/notas (exportar/importar),
   subida/bajada por **WebDAV** y versiones locales (últimas 5).
 - **v1.3:** multijugador **WiFi** mismo juego (anfitrión P1 / invitado P2 por IP,
@@ -124,3 +125,15 @@ Licencias y créditos: `docs/LICENCIAS.md`.
   queda visible para abrir el menú. Misma firma: instala encima conservando
   biblioteca, saves, estados y controles. Créditos zakponeck +
   vargvikernes05@gmail.com. Sin juegos ni BIOS.
+- **v1.6.0 (selector de resolución de presentación):** en **⚙ Ajustes**
+  (botón 🖥 Resolución) y en el juego, ☰ → **🖥 Resolución**: **Original ·
+  píxel perfecto** (sin suavizar, escala entera), **480p suave**, **720p
+  suave** (por defecto, recomendado) y **1080p suave**, con suavizado
+  bilineal. Se guarda, se aplica al momento y sustituye al antiguo filtro
+  suave/píxel que no se guardaba. Honesto: NES y SNES se siguen dibujando
+  en su resolución nativa; 480p/720p/1080p solo suavizan la presentación,
+  **no es render interno HD** ni crea detalle nuevo, y 1080p gasta más
+  batería (480p ahorra). Si un HD pack NES o un modo hi-res SNES ya
+  entrega un cuadro mayor que el destino, se muestra directo sin bajarlo.
+  Misma firma: instala encima conservando biblioteca, saves, estados y
+  controles. Créditos zakponeck + vargvikernes05@gmail.com. Sin juegos ni BIOS.
