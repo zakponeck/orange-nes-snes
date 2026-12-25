@@ -194,6 +194,35 @@ JNIEXPORT jboolean JNICALL Java_com_zakponeck_orangenessnes_Native_loadCore(JNIE
     R.init();
     return JNI_TRUE;
 }
+static jboolean load_game_common(const char* p, const uint8_t* rom_data, size_t rom_size) {
+    if (!handle || !p || !rom_data || !rom_size) return JNI_FALSE;
+    memset(framebuf, 0, sizeof(framebuf));
+    memset(buttons, 0, sizeof(buttons));
+    pointer_pressed = gun_trigger = gun_cursor = 0;
+    pthread_mutex_lock(&audio_lock); clear_audio_locked(); pthread_mutex_unlock(&audio_lock);
+    sample_rate = 48000; core_fps = 60.0;
+    struct retro_game_info info = { p, rom_data, rom_size, NULL };
+    bool ok = R.load_game(&info);
+    if (ok) {
+        R.set_controller_port_device(0, 1); R.set_controller_port_device(1, 1);
+        struct retro_system_av_info av; memset(&av, 0, sizeof(av));
+        R.get_system_av_info(&av);
+        if (av.timing.sample_rate > 8000) sample_rate = av.timing.sample_rate;
+        if (av.timing.fps > 30 && av.timing.fps < 80) core_fps = av.timing.fps;
+        if (av.geometry.base_width) { frame_w = av.geometry.base_width; frame_h = av.geometry.base_height; }
+    }
+    return ok ? JNI_TRUE : JNI_FALSE;
+}
+JNIEXPORT jboolean JNICALL Java_com_zakponeck_orangenessnes_Native_loadGameBytes(JNIEnv* env, jclass cls, jstring path, jbyteArray data) {
+    (void)cls; if (!handle || !path || !data) return JNI_FALSE;
+    const char* p = (*env)->GetStringUTFChars(env, path, NULL);
+    jsize len = (*env)->GetArrayLength(env, data);
+    jbyte* bytes = len > 0 ? (*env)->GetByteArrayElements(env, data, NULL) : NULL;
+    jboolean ok = (p && bytes) ? load_game_common(p, (const uint8_t*)bytes, (size_t)len) : JNI_FALSE;
+    if (bytes) (*env)->ReleaseByteArrayElements(env, data, bytes, JNI_ABORT);
+    if (p) (*env)->ReleaseStringUTFChars(env, path, p);
+    return ok;
+}
 JNIEXPORT jboolean JNICALL Java_com_zakponeck_orangenessnes_Native_loadGame(JNIEnv* env, jclass cls, jstring path) {
     (void)cls; if (!handle) return JNI_FALSE;
     const char* p = (*env)->GetStringUTFChars(env, path, NULL);
@@ -219,25 +248,10 @@ JNIEXPORT jboolean JNICALL Java_com_zakponeck_orangenessnes_Native_loadGame(JNIE
         (*env)->ReleaseStringUTFChars(env, path, p);
         return JNI_FALSE;
     }
-    memset(framebuf, 0, sizeof(framebuf));
-    memset(buttons, 0, sizeof(buttons));
-    pointer_pressed = gun_trigger = gun_cursor = 0;
-    pthread_mutex_lock(&audio_lock); clear_audio_locked(); pthread_mutex_unlock(&audio_lock);
-    sample_rate = 48000; core_fps = 60.0;
-    struct retro_game_info info = { p, rom_data, rom_size, NULL };
-    bool ok = R.load_game(&info);
+    jboolean ok = load_game_common(p, rom_data, rom_size);
     free(rom_data);
     (*env)->ReleaseStringUTFChars(env, path, p);
-    if (ok) {
-        R.set_controller_port_device(0, 1); R.set_controller_port_device(1, 1);
-        struct retro_system_av_info av; memset(&av, 0, sizeof(av));
-        R.get_system_av_info(&av);
-        if (av.timing.sample_rate > 8000) sample_rate = av.timing.sample_rate;
-        // PAL ~50.007 / NTSC ~60.099: el ritmo real lo manda el nucleo
-        if (av.timing.fps > 30 && av.timing.fps < 80) core_fps = av.timing.fps;
-        if (av.geometry.base_width) { frame_w = av.geometry.base_width; frame_h = av.geometry.base_height; }
-    }
-    return ok ? JNI_TRUE : JNI_FALSE;
+    return ok;
 }
 JNIEXPORT void JNICALL Java_com_zakponeck_orangenessnes_Native_runFrame(JNIEnv* env, jclass cls) { (void)env; (void)cls; if (handle) R.run(); }
 JNIEXPORT jint JNICALL Java_com_zakponeck_orangenessnes_Native_copyFrame(JNIEnv* env, jclass cls, jobject buf) {

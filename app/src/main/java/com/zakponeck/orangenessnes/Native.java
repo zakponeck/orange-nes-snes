@@ -4,6 +4,9 @@ public class Native {
     static { System.loadLibrary("orange"); }
     public static native boolean loadCore(String corePath, String systemDir, String saveDir);
     public static native boolean loadGame(String romPath);
+    // Bytes leidos del ZIP/ROM original sin copiar: pathForCore es la ruta
+    // del marcador en biblioteca (MSU-1 busca .msu/.pcm junto a ella).
+    public static native boolean loadGameBytes(String pathForCore, byte[] data);
     public static native void runFrame();
     public static native int copyFrame(ByteBuffer buffer);
     public static native int sampleRate();

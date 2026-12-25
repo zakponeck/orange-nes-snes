@@ -32,7 +32,7 @@ public class EmulatorActivity extends Activity {
     void clearAllButtons(){ // ningún botón queda pegado al abrir menú/pausar/rotar
         java.util.Arrays.fill(localBtn,false); remoteMask=0;
         aiming=false; aimCursor=false;
-        for(PadView pv:pad.values()){ pv.pressed=false;
+        for(PadView pv:pad.values()){ pv.pressed=false; pv.knobX=0; pv.knobY=0;
             java.util.Arrays.fill(pv.dirs,false); pv.invalidate(); }
         for(int port=0;port<4;port++)for(int i=0;i<16;i++)
             Native.setButtonPort(port,i,false);
@@ -46,8 +46,11 @@ public class EmulatorActivity extends Activity {
     final Map<String,PadView> pad=new LinkedHashMap<>();
     final Deque<byte[]> rewind=new ArrayDeque<>();
     int frameCount; AudioTrack audio; Thread gameThread,audioThread; Vibrator vibrator; float padSize=1f;
-    int volume=100, skin=0, shader=0; // por juego: volumen 0-100, skin, shader
+    int volume=100, skin=0, shader=0, padStyle=0; // por juego
+    String loadError=null;
     static final String[] SKINS={"Clásica","Naranja","Neón","Retro","Monocromo","Cristal naranja","Carbono","Océano","Sakura","AMOLED"};
+    static final String[] PAD_STYLES={"Redondos clásicos","Cuadrados suaves","Pastilla",
+        "Cristal","Sólido retro","Palanca analógica"};
     static final String[] SHADERS={"Sin shader","CRT","LCD","Scanlines","Saturado","Viñeta"};
     // multijugador WiFi: 0=local, 1=anfitrión (P1), 2=invitado (P2)
     volatile int mpMode=0; volatile InetAddress mpPeer; DatagramSocket mpSock;
@@ -79,7 +82,8 @@ public class EmulatorActivity extends Activity {
         BLUE=0xFF3E9BFF, GREEN=0xFF37C978, GREY=0xFFB8BDC7;
     List<Def> defs(){
         List<Def> d=new ArrayList<>(Arrays.asList(
-            new Def("D-PAD",-3,.145f,.72f,142,142,2,LAVENDER),
+            padStyle==5?new Def("PALANCA",-3,.145f,.72f,150,150,4,LAVENDER)
+                        :new Def("D-PAD",-3,.145f,.72f,142,142,2,LAVENDER),
             new Def("B",Native.B,snes?.74f:.73f,.81f,68,68,0,snes?YELLOW:RED),
             new Def("A",Native.A,.885f,.665f,68,68,0,RED),
             new Def("SELECT",Native.SELECT,.385f,.925f,88,48,1,GREY),
@@ -146,8 +150,11 @@ public class EmulatorActivity extends Activity {
             if(r-l!=or-ol||bt-t!=ob-ot)layoutPad(); }); // rotación: controles en zona segura
         setContentView(root);
         padPerGame=prefs.getBoolean("pad_pergame_"+rom.getName(),false);
+        padStyle=Math.max(0,Math.min(PAD_STYLES.length-1,
+            prefs.getInt("pad_style_"+rom.getName(),0)));
         buildPad();
-        if(!loadCore()){ toast("No se pudo cargar el núcleo"); finish(); return; }
+        if(!loadCore()){ toast(loadError!=null?loadError:"No se pudo cargar el núcleo");
+            finish(); return; }
         volume=Math.max(0,Math.min(100,prefs.getInt("vol_"+rom.getName(),100)));
         // Clamp: un valor guardado fuera de rango (downgrade/respaldo ajeno)
         // cerraba el menú al indexar SKINS[skin]/SHADERS[shader].
@@ -169,7 +176,14 @@ public class EmulatorActivity extends Activity {
         String lib=getApplicationInfo().nativeLibraryDir+(snes?"/libbsnes.so":"/libfceumm.so");
         synchronized(LOCK){
             if(!Native.loadCore(lib,sys.getAbsolutePath(),save.getAbsolutePath()))return false;
-            if(!Native.loadGame(rom.getAbsolutePath())){ Native.unload(); return false; }
+            byte[] romBytes;
+            try{ romBytes=RomLoader.load(this,rom); }
+            catch(Exception e){ loadError="No se pudo leer el juego original: "
+                +e.getMessage()+" · reimpórtalo desde ☰ → Importar ROMs";
+                Native.unload(); return false; }
+            // Ruta del marcador: MSU-1 busca .msu/.pcm junto a la biblioteca.
+            if(!Native.loadGameBytes(rom.getAbsolutePath(),romBytes)){
+                Native.unload(); return false; }
             peripheral=Math.max(0,Math.min(2,prefs.getInt("peripheral_"+rom.getName(),0)));
             applyPeripheral();
             File sav=new File(save,MainActivity.base(rom)+".sav");
@@ -302,6 +316,7 @@ public class EmulatorActivity extends Activity {
     /** Control táctil dibujado a mano: redondo/pastilla, translúcido, con borde. */
     class PadView extends View{
         final Def def; boolean pressed;
+        float knobX=0,knobY=0; // palanca analógica -1..1
         final boolean[] dirs=new boolean[4]; // arriba, abajo, izquierda, derecha
         final Paint fill=new Paint(Paint.ANTI_ALIAS_FLAG), stroke=new Paint(Paint.ANTI_ALIAS_FLAG),
                     text=new Paint(Paint.ANTI_ALIAS_FLAG), shadow=new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -313,6 +328,9 @@ public class EmulatorActivity extends Activity {
             text.setTextAlign(Paint.Align.CENTER); shadow.setColor(Color.argb(90,0,0,0));
         }
         int skinColor(int c){
+            if(padStyle==4)return snes?(c==GREY?0xFF8B7BC7:c==RED?0xFFB388FF:
+                c==YELLOW?0xFFFFD54F:c==BLUE?0xFF64B5F6:c==GREEN?0xFF81C784:0xFFB39DDB)
+                :(c==GREY?0xFF9E9E9E:0xFFE53935);
             if(skin==1)return ORANGE;
             if(skin==2)return c==RED?0xFFFF2E88:c==YELLOW?0xFF00E5FF:c==BLUE?0xFF7C4DFF:c==GREEN?0xFF00FF9D:0xFF00E5FF;
             if(skin==3)return c==GREY?0xFFC9A86A:0xFFB5522A;
@@ -329,22 +347,29 @@ public class EmulatorActivity extends Activity {
             float w=getWidth(),h=getHeight(),cx=w/2f,cy=h/2f;
             float inset=dp(3), r=Math.min(w,h)/2f-inset;
             if(def.kind==2){ drawDpad(cv,w,h); return; }
-            // sombra suave
+            if(def.kind==4){ drawStick(cv,w,h); return; }
+            // Estilos: 0 redondo, 1 cuadrado suave, 2 pastilla,
+            // 3 cristal translúcido, 4 sólido retro, 5 palanca (kind 4).
+            boolean square=padStyle==1, pill=padStyle==2||def.kind==1;
+            float corner=square?dp(16):pill?h/2f:0;
             shadow.setColor(Color.argb(70,0,0,0));
-            if(def.kind==1) cv.drawRoundRect(inset,dp(5),w-inset,h-dp(1),h/2f,h/2f,shadow);
+            if(square||pill) cv.drawRoundRect(inset,dp(5),w-inset,h-dp(1),corner,corner,shadow);
             else cv.drawCircle(cx,cy+dp(2.5f),r,shadow);
-            // cuerpo translúcido: oscuro en reposo, color del botón al pulsar
-            fill.setColor(pressed?withAlpha(skinColor(def.color),215):Color.argb(96,24,26,34));
-            stroke.setColor(withAlpha(skinColor(def.color),pressed?255:190));
-            stroke.setStrokeWidth(dp(2));
-            if(def.kind==1){
+            int restAlpha=padStyle==3?38:padStyle==4?235:96;
+            fill.setColor(pressed?withAlpha(skinColor(def.color),padStyle==3?170:235)
+                :padStyle==4?withAlpha(skinColor(def.color),restAlpha)
+                :Color.argb(restAlpha,24,26,34));
+            stroke.setColor(withAlpha(skinColor(def.color),pressed?255:padStyle==3?235:190));
+            stroke.setStrokeWidth(dp(padStyle==3?3:2));
+            if(square||pill){
                 rect.set(inset,inset,w-inset,h-inset);
-                cv.drawRoundRect(rect,h/2f,h/2f,fill);
-                cv.drawRoundRect(rect,h/2f,h/2f,stroke);
+                cv.drawRoundRect(rect,corner,corner,fill);
+                cv.drawRoundRect(rect,corner,corner,stroke);
             }else{
                 cv.drawCircle(cx,cy,r,fill);
                 cv.drawCircle(cx,cy,r,stroke);
-                stroke.setColor(Color.argb(45,255,255,255)); stroke.setStrokeWidth(dp(1.2f));
+                stroke.setColor(Color.argb(padStyle==3?110:45,255,255,255));
+                stroke.setStrokeWidth(dp(1.2f));
                 cv.drawCircle(cx,cy,r-dp(4),stroke);
             }
             float ts=def.kind==1?Math.min(h*.34f,dp(17)):Math.min(w,h)*(def.kind==3?.42f:.40f);
@@ -356,9 +381,45 @@ public class EmulatorActivity extends Activity {
             cv.drawText(def.name,cx,cy-(fm.ascent+fm.descent)/2f,text);
             text.clearShadowLayer();
         }
+        void drawStick(Canvas cv,float w,float h){
+            float cx=w/2f,cy=h/2f,base=Math.min(w,h)/2f-dp(4);
+            shadow.setColor(Color.argb(70,0,0,0));
+            cv.drawCircle(cx,cy+dp(3),base,shadow);
+            fill.setColor(Color.argb(72,24,26,34)); cv.drawCircle(cx,cy,base,fill);
+            stroke.setColor(withAlpha(skinColor(def.color),210));
+            stroke.setStrokeWidth(dp(2.5f)); cv.drawCircle(cx,cy,base,stroke);
+            stroke.setColor(Color.argb(60,255,255,255)); stroke.setStrokeWidth(dp(1.2f));
+            cv.drawCircle(cx,cy,base*.62f,stroke);
+            float kx=cx+knobX*base*.52f, ky=cy+knobY*base*.52f, kr=base*.42f;
+            boolean active=dirs[0]||dirs[1]||dirs[2]||dirs[3];
+            fill.setColor(withAlpha(skinColor(def.color),active?235:185));
+            cv.drawCircle(kx,ky,kr,fill);
+            stroke.setColor(Color.argb(220,255,255,255)); stroke.setStrokeWidth(dp(2));
+            cv.drawCircle(kx,ky,kr,stroke);
+            fill.setColor(Color.argb(90,255,255,255));
+            cv.drawCircle(kx-kr*.3f,ky-kr*.3f,kr*.28f,fill);
+        }
         void drawDpad(Canvas cv,float w,float h){
             float cx=w/2f,cy=h/2f,arm=Math.min(w,h)*.34f,half=arm/2f;
-            float l=dp(3),t=dp(3),r=w-dp(3),b=h-dp(3),rad=dp(14);
+            float l=dp(3),t=dp(3),r=w-dp(3),b=h-dp(3);
+            float rad=padStyle==1?dp(7):padStyle==2?arm/2f:dp(14);
+            if(padStyle==2){ // cuatro botones redondos separados
+                float off=Math.min(w,h)*.335f, br=arm*.52f;
+                float[][] pos={{cx,cy-off},{cx,cy+off},{cx-off,cy},{cx+off,cy}};
+                for(int i=0;i<4;i++){
+                    fill.setColor(dirs[i]?withAlpha(skinColor(def.color),225)
+                        :Color.argb(96,24,26,34));
+                    cv.drawCircle(pos[i][0],pos[i][1],br,fill);
+                    stroke.setColor(withAlpha(skinColor(def.color),200));
+                    stroke.setStrokeWidth(dp(2));
+                    cv.drawCircle(pos[i][0],pos[i][1],br,stroke);
+                }
+                fill.setColor(Color.argb(225,255,255,255));
+                float a=arm*.26f;
+                arrow(cv,cx,cy-off,0,a); arrow(cv,cx,cy+off,1,a);
+                arrow(cv,cx-off,cy,2,a); arrow(cv,cx+off,cy,3,a);
+                return;
+            }
             cross.reset();
             cross.moveTo(cx-half+rad,t);
             cross.lineTo(cx+half-rad,t); cross.quadTo(cx+half,t,cx+half,t+rad);
@@ -375,7 +436,8 @@ public class EmulatorActivity extends Activity {
             cross.quadTo(cx-half,t,cx-half+rad,t); cross.close();
             shadow.setColor(Color.argb(70,0,0,0));
             cv.save(); cv.translate(0,dp(2.5f)); cv.drawPath(cross,shadow); cv.restore();
-            fill.setColor(Color.argb(104,24,26,34)); cv.drawPath(cross,fill);
+            fill.setColor(padStyle==4?withAlpha(skinColor(def.color),225)
+                :Color.argb(padStyle==3?42:104,24,26,34)); cv.drawPath(cross,fill);
             // brazo pulsado en naranja
             fill.setColor(withAlpha(skinColor(def.color),200));
             if(dirs[0])cv.drawRoundRect(cx-half,t,cx+half,cy,rad,rad,fill);
@@ -409,6 +471,22 @@ public class EmulatorActivity extends Activity {
         @Override public boolean onTouchEvent(MotionEvent ev){
             if(editMode) return editTouch(def,this,ev);
             int act=ev.getActionMasked();
+            if(def.kind==4){ // palanca analógica: knob sigue el dedo
+                if(act==MotionEvent.ACTION_DOWN||act==MotionEvent.ACTION_MOVE){
+                    float dx=(ev.getX()-getWidth()/2f)/(getWidth()/2f);
+                    float dy=(ev.getY()-getHeight()/2f)/(getHeight()/2f);
+                    float len=(float)Math.hypot(dx,dy);
+                    if(len>1){dx/=len;dy/=len;}
+                    knobX=dx; knobY=dy;
+                    boolean was=dirs[0]||dirs[1]||dirs[2]||dirs[3];
+                    setDirs(dy<-.35f,dy>.35f,dx<-.35f,dx>.35f);
+                    if(!was&&(dirs[0]||dirs[1]||dirs[2]||dirs[3]))vibrate();
+                    invalidate();
+                }else if(act==MotionEvent.ACTION_UP||act==MotionEvent.ACTION_CANCEL){
+                    knobX=0; knobY=0; setDirs(false,false,false,false); invalidate();
+                }
+                return true;
+            }
             if(def.kind==2){
                 if(act==MotionEvent.ACTION_DOWN||act==MotionEvent.ACTION_MOVE){
                     float dx=ev.getX()-getWidth()/2f, dy=ev.getY()-getHeight()/2f;
@@ -633,7 +711,7 @@ public class EmulatorActivity extends Activity {
             "🧩 Cheats","⏩ Velocidad: "+speed+"x",muted?"🔊 Activar sonido":"🔇 Silenciar",
             "🔊 Volumen del juego: "+volume+"%",
             smooth?"Filtro: suave":"Filtro: píxel",
-            "🎨 Skin: "+SKINS[skin],"✨ Shader: "+SHADERS[shader],
+            "🎨 Skin: "+SKINS[skin],"🕹 Estilo de controles: "+PAD_STYLES[padStyle],"✨ Shader: "+SHADERS[shader],
             "👥 Multijugador WiFi"+(mpMode==1?" (anfitrión P1)":mpMode==2?" (invitado P2)":""),
             recording?"⏹ Detener grabación":"🎬 Grabar MP4 (10 s)",
             "🎞 Grabar GIF (5 s)",
@@ -651,18 +729,19 @@ public class EmulatorActivity extends Activity {
                 else if(w==8)volumeDialog();
                 else if(w==9)smooth=!smooth;
                 else if(w==10)pickSkin();
-                else if(w==11)pickShader();
-                else if(w==12)multiplayer();
-                else if(w==13){if(recording)stopRecording();else startRecording(0);}
-                else if(w==14){if(recording)stopRecording();else startRecording(1);}
-                else if(w==15)togglePadPerGame();
-                else if(w==16)pickPeripheral();
-                else if(w==17)showDlg(new AlertDialog.Builder(this)
+                else if(w==11)pickPadStyle();
+                else if(w==12)pickShader();
+                else if(w==13)multiplayer();
+                else if(w==14){if(recording)stopRecording();else startRecording(0);}
+                else if(w==15){if(recording)stopRecording();else startRecording(1);}
+                else if(w==16)togglePadPerGame();
+                else if(w==17)pickPeripheral();
+                else if(w==18)showDlg(new AlertDialog.Builder(this)
                     .setTitle(snes?"💿 MSU-1":"🖼 HD pack").setMessage(packStatus())
                     .setPositiveButton("OK",null));
-                else if(w==18)Extras.raPanel(this,rom);
-                else if(w==19)Extras.notes(this,rom);
-                else if(w==20)screenshot();
+                else if(w==19)Extras.raPanel(this,rom);
+                else if(w==20)Extras.notes(this,rom);
+                else if(w==21)screenshot();
                 else if(w==2)confirmReset();
                 else finish();
             }));
@@ -694,6 +773,13 @@ public class EmulatorActivity extends Activity {
         showDlg(new AlertDialog.Builder(this).setTitle("🎨 Skin").setItems(SKINS,(d,w)->{
             skin=w; prefs.edit().putInt("skin_"+rom.getName(),skin).apply();
             applySkinBg(); buildPad(); toast("Skin "+SKINS[skin]);}));
+    }
+    void pickPadStyle(){
+        showDlg(new AlertDialog.Builder(this).setTitle("🕹 Estilo de controles")
+            .setSingleChoiceItems(PAD_STYLES,padStyle,(d,w)->{
+                padStyle=w; prefs.edit().putInt("pad_style_"+rom.getName(),padStyle).apply();
+                clearAllButtons(); buildPad(); d.dismiss();
+                toast("Controles: "+PAD_STYLES[padStyle]);}));
     }
     void pickShader(){
         showDlg(new AlertDialog.Builder(this).setTitle("✨ Shader").setItems(SHADERS,(d,w)->{

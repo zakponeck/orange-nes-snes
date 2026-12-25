@@ -63,7 +63,10 @@ final class Extras {
     static String statsText(Activity a,List<File> games){
         SharedPreferences p=a.getSharedPreferences("orange",Context.MODE_PRIVATE);
         long total=0; int sessions=0; List<String[]> top=new ArrayList<>();
+        int refs=0,copies=0; long internal=0,referenced=0;
         for(File f:games){
+            if(RomRef.isRef(f)){refs++;referenced+=Math.max(0,RomRef.displaySize(f));}
+            else{copies++;internal+=f.length();}
             long t=p.getLong("time_"+f.getName(),0); total+=t;
             sessions+=p.getInt("sessions_"+f.getName(),0);
             if(t>0)top.add(new String[]{MainActivity.base(f),String.valueOf(t/60000)});
@@ -74,6 +77,9 @@ final class Extras {
          .append("\nSesiones: ").append(sessions)
          .append("\nTiempo total: ").append(total/60000).append(" min")
          .append("\nDías jugados: ").append(p.getStringSet("play_days",new HashSet<>()).size())
+         .append("\n🔗 Sin duplicar: ").append(refs).append(" juego(s) en tus archivos originales")
+         .append("\n💾 Copias internas antiguas: ").append(copies).append(" · ")
+         .append(MainActivity.formatBytes(internal)).append(" en datos de la app")
          .append("\n\nTop 5:\n");
         for(int i=0;i<Math.min(5,top.size());i++)
             s.append(i+1).append(". ").append(top.get(i)[0]).append(" — ").append(top.get(i)[1]).append(" min\n");
