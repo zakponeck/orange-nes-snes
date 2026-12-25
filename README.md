@@ -111,3 +111,16 @@ Licencias y créditos: `docs/LICENCIAS.md`.
   biblioteca, saves, estados y controles. Sin juegos ni BIOS.
   Créditos zakponeck + vargvikernes05@gmail.com.
 - **v1.5.8 (ZIP sin duplicar + controles):** importar/escanear ZIP y ROMs ya no copia ni descomprime juegos en datos: la biblioteca guarda referencias ligeras al archivo original (ZIP indexado por directorio central) y al jugar se lee solo ese juego a memoria. ☰ → **🧹 Liberar espacio** convierte copias internas antiguas verificadas por tamaño+CRC y borra temporales de caché sin tocar originales, partidas ni estados; si mueves/borras el original, el juego pide reimportarlo. MSU-1 (.msu/.pcm) y HD packs se siguen importando como packs. Nuevos **estilos de controles** por juego en ☰ del juego: redondos clásicos, cuadrados suaves, pastilla, cristal, sólido retro y **palanca analógica** con diagonales, además de las skins de color. Créditos zakponeck + vargvikernes05@gmail.com. Sin juegos ni BIOS.
+- **v1.5.9 (ocultar botones uno por uno):** en el juego, ☰ → **🎮 Editar
+  controles** → **👁 Ocultar / mostrar botones**: cada botón se oculta o se
+  muestra por separado (NES: D-PAD/palanca, B, A, SELECT, START y ↶;
+  SNES además Y, X, L y R), también desde la barra de **Mover botones**
+  (👁 Botones, mantener pulsado un botón para ocultarlo y tocar su fantasma
+  ✕ para mostrarlo) y **Mostrar todos**. Se guarda en el mismo ámbito que
+  posiciones/tamaños (compartido por sistema+orientación, o solo ese juego
+  si «Controles: solo este juego» está activo); D-PAD y palanca comparten
+  el oculto al cambiar de estilo. Un botón oculto no se ve ni recibe toques
+  jugando y al mostrarlo vuelve a su misma posición/tamaño. El ☰ siempre
+  queda visible para abrir el menú. Misma firma: instala encima conservando
+  biblioteca, saves, estados y controles. Créditos zakponeck +
+  vargvikernes05@gmail.com. Sin juegos ni BIOS.

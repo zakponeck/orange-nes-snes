@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="com.zakponeck.orangenessnes" android:versionCode="17" android:versionName="1.5.8">
+    package="com.zakponeck.orangenessnes" android:versionCode="18" android:versionName="1.5.9">
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />

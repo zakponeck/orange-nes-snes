@@ -110,10 +110,18 @@ public class EmulatorActivity extends Activity {
                 +getResources().getConfiguration().orientation;
             String to="v11_game_"+rom.getName()+"_"+(snes?"snes_":"nes_")
                 +getResources().getConfiguration().orientation;
-            for(Def d:defs())for(String suf:new String[]{"_x_","_y_","_s_"}){
-                String fk=from+suf+d.name;
-                if(prefs.contains(fk)&&!prefs.contains(to+suf+d.name))
-                    e.putFloat(to+suf+d.name,prefs.getFloat(fk,0f)); }
+            for(Def d:defs()){
+                // D-PAD y PALANCA comparten oculto (DIR); copiar ambas posiciones
+                String[] names=(d.kind==2||d.kind==4)
+                    ?new String[]{"D-PAD","PALANCA"}:new String[]{d.name};
+                for(String nm:names)for(String suf:new String[]{"_x_","_y_","_s_"}){
+                    String fk=from+suf+nm;
+                    if(prefs.contains(fk)&&!prefs.contains(to+suf+nm))
+                        e.putFloat(to+suf+nm,prefs.getFloat(fk,0f)); }
+                String hk=from+"_h_"+hiddenName(d);
+                if(prefs.contains(hk)&&!prefs.contains(to+"_h_"+hiddenName(d)))
+                    e.putBoolean(to+"_h_"+hiddenName(d),prefs.getBoolean(hk,false));
+            }
             e.apply();
         }
         padPerGame=!padPerGame;
@@ -123,6 +131,31 @@ public class EmulatorActivity extends Activity {
             :"🎛 Controles compartidos por sistema");
     }
     float dp(float v){ return v*getResources().getDisplayMetrics().density; }
+    // Ocultar/mostrar botón por botón (v1.5.9): se guarda en el mismo ámbito
+    // que posiciones/tamaños (key(): por juego si está activo, si no compartido
+    // por sistema+orientación). D-PAD y palanca comparten clave DIR para que
+    // cambiar de estilo no resucite las direcciones. El ☰ nunca se oculta:
+    // es la única puerta al menú para poder mostrar los demás.
+    String hiddenName(Def d){ return PadHidden.canonical(d.name,d.kind); }
+    boolean isHidden(Def d){ return PadHidden.hideable(d.id)
+        &&prefs.getBoolean(PadHidden.prefKey(key(),d.name,d.kind),false); }
+    void setHidden(Def d,boolean h){ if(!PadHidden.hideable(d.id))return;
+        prefs.edit().putBoolean(PadHidden.prefKey(key(),d.name,d.kind),h).apply(); }
+    String padLabel(Def d){
+        if(d.kind==4)return "Palanca analógica";
+        if(d.kind==2)return "D-PAD (direcciones)";
+        if(d.id==-2)return "↶ Rewind";
+        if(d.name.equals("L"))return "L (hombro izquierdo)";
+        if(d.name.equals("R"))return "R (hombro derecho)";
+        return "Botón "+d.name;
+    }
+    String padScopeLabel(){
+        boolean land=getResources().getConfiguration().orientation
+            ==android.content.res.Configuration.ORIENTATION_LANDSCAPE;
+        return (padPerGame?"solo este juego":"compartido "+(snes?"SNES":"NES"))
+            +" · "+(land?"horizontal":"vertical");
+    }
+    int hiddenCount(){ int n=0; for(Def d:defs())if(isHidden(d))n++; return n; }
 
     @Override protected void onCreate(Bundle b){
         super.onCreate(b); prefs=getSharedPreferences("orange",MODE_PRIVATE);
@@ -240,14 +273,23 @@ public class EmulatorActivity extends Activity {
         for(PadView old:pad.values()) root.removeView(old); pad.clear();
         float alpha=prefs.getFloat("pad_alpha",.92f);
         for(Def d:defs()){
-            PadView btn=new PadView(this,d); btn.setAlpha(alpha);
-            btn.setContentDescription(d.id==-1?"Menú del juego":d.id==-2?"Rewind":"Botón "+d.name);
+            PadView btn=new PadView(this,d);
+            boolean hidden=isHidden(d);
+            // Oculto jugando = GONE: no se ve ni intercepta toques. En
+            // Editar controles se ve fantasma (tocarlo lo muestra) y
+            // conserva su posición/tamaño guardados.
+            btn.ghost=hidden&&editMode;
+            btn.setVisibility(hidden&&!editMode?View.GONE:View.VISIBLE);
+            btn.setAlpha(btn.ghost?1f:alpha);
+            btn.setContentDescription(d.id==-1?"Menú del juego"
+                :padLabel(d)+(btn.ghost?", oculto, toca para mostrarlo":""));
             btn.setFocusable(true);
             float x=prefs.getFloat(key()+"_x_"+d.name,d.x), y=prefs.getFloat(key()+"_y_"+d.name,d.y);
             float sc=prefs.getFloat(key()+"_s_"+d.name,1f);
             btn.setTag(new float[]{x,y,sc,d.id});
             pad.put(d.name,btn); root.addView(btn);
         }
+        if(editMode&&editBar!=null)root.bringChildToFront(editBar);
         padSize=prefs.getFloat("pad_size",1f); root.post(this::layoutPad);
     }
     void layoutPad(){
@@ -272,7 +314,10 @@ public class EmulatorActivity extends Activity {
         // SELECT/START nunca se solapan, ni tras moverlos/redimensionarlos:
         // si se cruzan se separan a izquierda/derecha dentro de la zona segura.
         PadView sel=pad.get("SELECT"), sta=pad.get("START");
-        if(sel!=null&&sta!=null){
+        // Si uno está oculto jugando, el visible conserva su sitio exacto.
+        if(sel!=null&&sta!=null
+                &&sel.getVisibility()==View.VISIBLE
+                &&sta.getVisibility()==View.VISIBLE){
             FrameLayout.LayoutParams a=(FrameLayout.LayoutParams)sel.getLayoutParams();
             FrameLayout.LayoutParams b=(FrameLayout.LayoutParams)sta.getLayoutParams();
             boolean overlapX=a.leftMargin<b.leftMargin+b.width
@@ -293,29 +338,58 @@ public class EmulatorActivity extends Activity {
         }
     }
     static int clamp(int v,int a,int b){return Math.max(a,Math.min(b,v));}
-    float lastX,lastY,lastDist;
+    float lastX,lastY,lastDist,editDownX,editDownY; long editDownAt;
+    boolean editMoved; Runnable pendingHide;
+    final Handler uiHandler=new Handler(Looper.getMainLooper());
+    void cancelPendingHide(){ if(pendingHide!=null){
+        uiHandler.removeCallbacks(pendingHide); pendingHide=null; } }
     boolean editTouch(Def d,PadView btn,MotionEvent ev){
         float[] t=(float[])btn.getTag();
         if(ev.getPointerCount()==2){
+            cancelPendingHide(); editMoved=true;
             float dist=(float)Math.hypot(ev.getX(0)-ev.getX(1),ev.getY(0)-ev.getY(1));
             if(ev.getActionMasked()==MotionEvent.ACTION_POINTER_DOWN)lastDist=dist;
             else if(lastDist>0){ t[2]=Math.max(.55f,Math.min(1.9f,t[2]*dist/lastDist)); lastDist=dist;
                 savePad(d,t); layoutPad(); }
             return true;
         }
-        if(ev.getAction()==MotionEvent.ACTION_DOWN){lastX=ev.getRawX();lastY=ev.getRawY();}
-        else if(ev.getAction()==MotionEvent.ACTION_MOVE){
+        int act=ev.getActionMasked();
+        if(act==MotionEvent.ACTION_DOWN){
+            lastX=editDownX=ev.getRawX(); lastY=editDownY=ev.getRawY();
+            editDownAt=System.currentTimeMillis(); editMoved=false;
+            // Mantener pulsado un botón visible lo oculta (menos el ☰).
+            if(!btn.ghost&&d.id!=-1){
+                cancelPendingHide();
+                pendingHide=()->{ pendingHide=null;
+                    if(!editMode||editMoved)return;
+                    setHidden(d,true); clearAllButtons(); buildPad();
+                    toast("🙈 "+padLabel(d)+" oculto · toca su fantasma para mostrarlo"); };
+                uiHandler.postDelayed(pendingHide,550);
+            }
+        }
+        else if(act==MotionEvent.ACTION_MOVE){
+            if(Math.hypot(ev.getRawX()-editDownX,ev.getRawY()-editDownY)>dp(12)){
+                editMoved=true; cancelPendingHide(); }
             t[0]+=(ev.getRawX()-lastX)/Math.max(1,root.getWidth());
             t[1]+=(ev.getRawY()-lastY)/Math.max(1,root.getHeight());
             t[0]=Math.max(0,Math.min(1,t[0])); t[1]=Math.max(0,Math.min(1,t[1]));
             lastX=ev.getRawX(); lastY=ev.getRawY(); savePad(d,t); layoutPad();
+        }
+        else if(act==MotionEvent.ACTION_UP||act==MotionEvent.ACTION_CANCEL){
+            cancelPendingHide();
+            // Toque corto al fantasma (sin arrastrar) lo muestra en su sitio.
+            if(act==MotionEvent.ACTION_UP&&btn.ghost&&!editMoved
+                    &&System.currentTimeMillis()-editDownAt<600){
+                setHidden(d,false); buildPad();
+                toast("👁 "+padLabel(d)+" visible ✓");
+            }
         }
         return true;
     }
 
     /** Control táctil dibujado a mano: redondo/pastilla, translúcido, con borde. */
     class PadView extends View{
-        final Def def; boolean pressed;
+        final Def def; boolean pressed, ghost; // ghost=oculto visto en edición
         float knobX=0,knobY=0; // palanca analógica -1..1
         final boolean[] dirs=new boolean[4]; // arriba, abajo, izquierda, derecha
         final Paint fill=new Paint(Paint.ANTI_ALIAS_FLAG), stroke=new Paint(Paint.ANTI_ALIAS_FLAG),
@@ -344,6 +418,18 @@ public class EmulatorActivity extends Activity {
         }
         int withAlpha(int color,int a){ return Color.argb(a,Color.red(color),Color.green(color),Color.blue(color)); }
         @Override protected void onDraw(Canvas cv){
+            if(ghost){ // fantasma en edición: tenue con ✕, tocarlo lo muestra
+                int sc=cv.saveLayerAlpha(0,0,getWidth(),getHeight(),95);
+                drawPad(cv); cv.restoreToCount(sc);
+                stroke.setColor(0xFFFF7A1A); stroke.setStrokeWidth(dp(3));
+                float m=dp(10);
+                cv.drawLine(m,m,getWidth()-m,getHeight()-m,stroke);
+                cv.drawLine(getWidth()-m,m,m,getHeight()-m,stroke);
+                return;
+            }
+            drawPad(cv);
+        }
+        void drawPad(Canvas cv){
             float w=getWidth(),h=getHeight(),cx=w/2f,cy=h/2f;
             float inset=dp(3), r=Math.min(w,h)/2f-inset;
             if(def.kind==2){ drawDpad(cv,w,h); return; }
@@ -971,17 +1057,86 @@ public class EmulatorActivity extends Activity {
         if(ok){Native.clearAudio();toast("↶ Rewind");}
         else toast("Rewind no se pudo aplicar");
     }
+    // Filas Ocultar/Mostrar uno por uno; se aplica al instante y se guarda
+    // en el ámbito actual (padScopeLabel). Restaurar no toca posición/tamaño.
+    void addHideRows(LinearLayout col){
+        TextView head=new TextView(this);
+        head.setText("👁 Ocultar / mostrar botones (uno por uno)");
+        head.setTextSize(16); head.setPadding(0,(int)dp(14),0,(int)dp(4));
+        col.addView(head);
+        TextView note=new TextView(this);
+        note.setText("Se guarda para: "+padScopeLabel()+". El botón ☰ siempre "
+            +"queda visible para abrir el menú. Un botón oculto no se ve ni "
+            +"recibe toques jugando; en «Mover botones» se ve fantasma y "
+            +"tocarlo lo muestra en su mismo sitio.");
+        note.setTextSize(13); note.setPadding(0,0,0,(int)dp(8));
+        col.addView(note);
+        List<Runnable> refreshers=new ArrayList<>();
+        Button showAll=new Button(this);
+        for(Def d:defs()){
+            if(d.id==-1)continue; // ☰ siempre visible
+            LinearLayout row=new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding((int)dp(10),(int)dp(4),(int)dp(6),(int)dp(4));
+            android.graphics.drawable.GradientDrawable bg=
+                new android.graphics.drawable.GradientDrawable();
+            bg.setColor(0xFF24222E); bg.setCornerRadius(dp(14));
+            bg.setStroke((int)dp(1),0xFF4A4560); row.setBackground(bg);
+            TextView label=new TextView(this); label.setTextColor(Color.WHITE);
+            label.setTextSize(15);
+            row.addView(label,new LinearLayout.LayoutParams(0,-2,1f));
+            Button toggle=new Button(this); toggle.setAllCaps(false);
+            toggle.setMinHeight((int)dp(48)); toggle.setMinWidth((int)dp(104));
+            row.addView(toggle);
+            LinearLayout.LayoutParams rp=new LinearLayout.LayoutParams(-1,-2);
+            rp.bottomMargin=(int)dp(6); col.addView(row,rp);
+            Runnable refresh=()->{ boolean h=isHidden(d);
+                label.setText((h?"○ ":"● ")+padLabel(d)+(h?" · oculto":""));
+                toggle.setText(h?"👁 Mostrar":"🙈 Ocultar");
+                showAll.setEnabled(hiddenCount()>0); };
+            refreshers.add(refresh);
+            toggle.setOnClickListener(v->{
+                boolean h=!isHidden(d); setHidden(d,h);
+                clearAllButtons(); buildPad(); refresh.run();
+                toast(h?"🙈 "+padLabel(d)+" oculto":"👁 "+padLabel(d)+" visible ✓");
+            });
+            refresh.run();
+        }
+        showAll.setText("👁 Mostrar todos los botones");
+        showAll.setAllCaps(false); showAll.setMinHeight((int)dp(52));
+        showAll.setEnabled(hiddenCount()>0);
+        showAll.setOnClickListener(v->{
+            for(Def d:defs())if(d.id!=-1)setHidden(d,false);
+            clearAllButtons(); buildPad();
+            for(Runnable r:refreshers)r.run();
+            toast("👁 Todos los botones visibles ✓");
+        });
+        col.addView(showAll);
+    }
+    void hideShowDialog(){
+        LinearLayout col=new LinearLayout(this); col.setOrientation(LinearLayout.VERTICAL);
+        col.setPadding((int)dp(16),(int)dp(4),(int)dp(16),(int)dp(8));
+        addHideRows(col);
+        ScrollView sv=new ScrollView(this); sv.addView(col);
+        showDlg(new AlertDialog.Builder(this)
+            .setTitle("👁 Ocultar / mostrar botones").setView(sv)
+            .setPositiveButton("Listo ✓",null));
+    }
     void editControls(){
         // Antes el diálogo modal bloqueaba arrastrar los botones y "Listo"
         // apagaba el modo edición: mover/redimensionar era imposible.
         LinearLayout col=new LinearLayout(this); col.setOrientation(LinearLayout.VERTICAL);
+        col.setPadding((int)dp(16),(int)dp(4),(int)dp(16),(int)dp(8));
         TextView t=new TextView(this); t.setText("Tamaño general"); col.addView(t);
         SeekBar size=new SeekBar(this); size.setMax(100); size.setMinimumHeight((int)dp(52));
         size.setProgress((int)(prefs.getFloat("pad_size",1)*50)); col.addView(size);
         TextView t2=new TextView(this); t2.setText("Opacidad"); col.addView(t2);
         SeekBar alpha=new SeekBar(this); alpha.setMax(100); alpha.setMinimumHeight((int)dp(52));
         alpha.setProgress((int)(prefs.getFloat("pad_alpha",.92f)*100)); col.addView(alpha);
-        showDlg(new AlertDialog.Builder(this).setTitle("Editar controles").setView(col)
+        addHideRows(col);
+        ScrollView sv=new ScrollView(this); sv.addView(col);
+        showDlg(new AlertDialog.Builder(this).setTitle("Editar controles").setView(sv)
             .setPositiveButton("Mover botones",(d,w)->{
                 prefs.edit().putFloat("pad_size",Math.max(.5f,size.getProgress()/50f))
                     .putFloat("pad_alpha",Math.max(.2f,alpha.getProgress()/100f)).apply();
@@ -991,31 +1146,44 @@ public class EmulatorActivity extends Activity {
             .setNegativeButton("Cancelar",null));
     }
     void resetPadPositions(){
+        // Solo posiciones/tamaños: lo oculto se restaura en 👁 Mostrar,
+        // para no resucitar botones que el usuario quitó a propósito.
         SharedPreferences.Editor e=prefs.edit();
         for(String k:new ArrayList<>(prefs.getAll().keySet()))
-            if(k.startsWith(key()+"_"))e.remove(k);
+            if(k.startsWith(key()+"_x_")||k.startsWith(key()+"_y_")
+                ||k.startsWith(key()+"_s_"))e.remove(k);
         e.apply();
     }
     void enterEditMode(){
         editMode=true; clearAllButtons(); Native.clearAudio();
+        buildPad(); // los ocultos pasan a fantasma ✕ editable
         if(editBar==null){
-            editBar=new LinearLayout(this); editBar.setOrientation(LinearLayout.HORIZONTAL);
-            editBar.setGravity(Gravity.CENTER_VERTICAL);
-            editBar.setPadding((int)dp(10),(int)dp(4),(int)dp(6),(int)dp(4));
+            editBar=new LinearLayout(this); editBar.setOrientation(LinearLayout.VERTICAL);
+            editBar.setGravity(Gravity.CENTER_HORIZONTAL);
+            editBar.setPadding((int)dp(10),(int)dp(6),(int)dp(10),(int)dp(4));
             editBar.setBackgroundColor(Color.argb(225,27,25,37));
             TextView hint=new TextView(this);
-            hint.setText("Arrastra botones · pellizca = tamaño");
+            hint.setText("Arrastra · pellizca = tamaño · mantén pulsado = ocultar"
+                +" · toca el fantasma ✕ = mostrar");
             hint.setTextColor(Color.WHITE); hint.setTextSize(13);
+            hint.setGravity(Gravity.CENTER); hint.setMaxWidth((int)dp(360));
             editBar.addView(hint,new LinearLayout.LayoutParams(-2,-2));
+            LinearLayout row=new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER);
+            Button hideBtn=new Button(this); hideBtn.setText("👁 Botones");
+            hideBtn.setAllCaps(false); hideBtn.setMinHeight((int)dp(48));
+            hideBtn.setOnClickListener(v->hideShowDialog());
+            row.addView(hideBtn);
             Button reset=new Button(this); reset.setText("Restablecer");
             reset.setAllCaps(false); reset.setMinHeight((int)dp(48));
-            reset.setOnClickListener(v->{ resetPadPositions(); buildPad();
-                root.bringChildToFront(editBar); });
-            editBar.addView(reset);
+            reset.setOnClickListener(v->{ resetPadPositions(); buildPad(); });
+            row.addView(reset);
             Button done=new Button(this); done.setText("Listo ✓");
             done.setAllCaps(false); done.setMinHeight((int)dp(48));
             done.setOnClickListener(v->exitEditMode());
-            editBar.addView(done);
+            row.addView(done);
+            editBar.addView(row);
             FrameLayout.LayoutParams lp=new FrameLayout.LayoutParams(-2,-2,
                 Gravity.TOP|Gravity.CENTER_HORIZONTAL);
             lp.topMargin=(int)dp(8);
@@ -1025,7 +1193,7 @@ public class EmulatorActivity extends Activity {
         toast("Juego en pausa mientras editas");
     }
     void exitEditMode(){
-        editMode=false; clearAllButtons();
+        editMode=false; cancelPendingHide(); clearAllButtons();
         if(editBar!=null)editBar.setVisibility(View.GONE);
         buildPad();
     }
@@ -1188,7 +1356,7 @@ public class EmulatorActivity extends Activity {
         if(totalAll>=3600000)Extras.unlock(this,"hour");
     }
     @Override protected void onDestroy(){
-        running=false; paused=true; Extras.dialogHook=null;
+        running=false; paused=true; Extras.dialogHook=null; cancelPendingHide();
         if(inputManager!=null)try{inputManager.unregisterInputDeviceListener(padListener);}
             catch(Exception ignored){}
         clearAllButtons(); if(mpMode!=0)stopMp();

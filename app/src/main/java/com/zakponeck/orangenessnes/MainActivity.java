@@ -558,7 +558,7 @@ public class MainActivity extends Activity {
             "Puente libretro propio. Licencias completas dentro del APK (assets).\n\n"+
             "APK universal: arm64-v8a, armeabi-v7a, x86_64 y x86. Android 7+.\n"+
             "ZIP y ROMs se leen desde tu archivo original sin duplicarlos en datos (☰ → Liberar espacio).\n"+
-            "Controles: en el juego, ☰ → Estilo de controles (redondos, cuadrados, pastilla, cristal, sólido retro y palanca analógica) y Editar controles.\n"+
+            "Controles: en el juego, ☰ → Estilo de controles (redondos, cuadrados, pastilla, cristal, sólido retro y palanca analógica) y Editar controles (mover, tamaño y 👁 ocultar/mostrar cada botón uno por uno; el ☰ siempre queda visible).\n"+
             "Periféricos: ☰ → Periférico (multitap/Four Score 4P, Zapper, Super Scope). "+
             "MSU-1 y HD packs desde el menú del juego en la biblioteca.\n\n"+
             "No incluye juegos, ROMs ni BIOS. Usa solo copias de tus propios cartuchos.")
