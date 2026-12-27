@@ -137,3 +137,13 @@ Licencias y créditos: `docs/LICENCIAS.md`.
   entrega un cuadro mayor que el destino, se muestra directo sin bajarlo.
   Misma firma: instala encima conservando biblioteca, saves, estados y
   controles. Créditos zakponeck + vargvikernes05@gmail.com. Sin juegos ni BIOS.
+- **v1.6.1 (pulido):** importar ROMs/ZIP, parches, HD packs y respaldos ya
+  corre en hilo fondo (un ZIP grande ya no congela la biblioteca); un solo
+  diálogo a la vez en biblioteca, juego y Extras (doble toque ya no apila
+  menús ni abre dos veces el emulador ni dos selectores); «▦ Biblioteca»
+  vuelve a Todos y limpia la búsqueda (era botón muerto); controles por
+  defecto propios en horizontal sin solapes (lo que ya moviste se conserva);
+  barra de Editar controles dentro de la zona segura; si un juego no carga
+  ya no suma tiempo jugado absurdo ni cierra al salir. Reiniciar juego sigue
+  en ☰ con confirmación y el ☰ nunca se oculta. Misma firma: instala encima.
+  Créditos zakponeck + vargvikernes05@gmail.com. Sin juegos ni BIOS.

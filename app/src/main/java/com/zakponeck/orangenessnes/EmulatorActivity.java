@@ -26,9 +26,15 @@ public class EmulatorActivity extends Activity {
     // corriendo detrás del menú). En multijugador no se pausa: desincroniza.
     boolean effectivePaused(){ return paused
         ||((focusPaused||dialogDepth>0||editMode)&&mpMode==0); }
+    AlertDialog openDlg;
     AlertDialog showDlg(AlertDialog.Builder b){
-        dialogDepth++; AlertDialog d=b.create();
+        if(isFinishing()||isDestroyed())return null;
+        // Un solo diálogo: el nuevo reemplaza al anterior (doble toque en
+        // ☰ o en una opción ya no apila menús).
+        if(openDlg!=null&&openDlg.isShowing())openDlg.dismiss();
+        dialogDepth++; AlertDialog d=b.create(); openDlg=d;
         d.setOnDismissListener(x->{ dialogDepth=Math.max(0,dialogDepth-1);
+            if(openDlg==d)openDlg=null;
             Native.clearAudio(); });
         d.show(); return d;
     }
@@ -84,19 +90,24 @@ public class EmulatorActivity extends Activity {
     static final int ORANGE=0xFFFF7A1A, LAVENDER=0xFFB9B3E6, RED=0xFFFF4B3E, YELLOW=0xFFFFC21A,
         BLUE=0xFF3E9BFF, GREEN=0xFF37C978, GREY=0xFFB8BDC7;
     List<Def> defs(){
+        // Defaults por orientación: en horizontal la altura es poca y los
+        // de vertical se solapaban (SELECT/START sobre B/D-PAD). Solo
+        // afectan a quien no ha movido botones: lo guardado manda.
+        boolean land=getResources().getConfiguration().orientation
+            ==android.content.res.Configuration.ORIENTATION_LANDSCAPE;
         List<Def> d=new ArrayList<>(Arrays.asList(
-            padStyle==5?new Def("PALANCA",-3,.145f,.72f,150,150,4,LAVENDER)
-                        :new Def("D-PAD",-3,.145f,.72f,142,142,2,LAVENDER),
-            new Def("B",Native.B,snes?.74f:.73f,.81f,68,68,0,snes?YELLOW:RED),
-            new Def("A",Native.A,.885f,.665f,68,68,0,RED),
-            new Def("SELECT",Native.SELECT,.385f,.925f,88,48,1,GREY),
-            new Def("START",Native.START,.615f,.925f,88,48,1,GREY),
-            new Def("☰",-1,.94f,.075f,52,52,3,LAVENDER),
-            new Def("↶",-2,.06f,.075f,52,52,3,LAVENDER)));
-        if(snes){ d.add(new Def("Y",Native.Y,.595f,.665f,60,60,0,GREEN));
-                  d.add(new Def("X",Native.X,.74f,.52f,60,60,0,BLUE));
-                  d.add(new Def("L",Native.L,.09f,.30f,84,48,1,GREY));
-                  d.add(new Def("R",Native.R,.91f,.30f,84,48,1,GREY)); }
+            padStyle==5?new Def("PALANCA",-3,land?.11f:.145f,land?.68f:.72f,150,150,4,LAVENDER)
+                        :new Def("D-PAD",-3,land?.11f:.145f,land?.68f:.72f,142,142,2,LAVENDER),
+            new Def("B",Native.B,land?.80f:(snes?.74f:.73f),land?.78f:.81f,68,68,0,snes?YELLOW:RED),
+            new Def("A",Native.A,land?.915f:.885f,land?.60f:.665f,68,68,0,RED),
+            new Def("SELECT",Native.SELECT,land?.42f:.385f,land?.92f:.925f,88,48,1,GREY),
+            new Def("START",Native.START,land?.58f:.615f,land?.92f:.925f,88,48,1,GREY),
+            new Def("☰",-1,land?.955f:.94f,land?.10f:.075f,52,52,3,LAVENDER),
+            new Def("↶",-2,land?.045f:.06f,land?.10f:.075f,52,52,3,LAVENDER)));
+        if(snes){ d.add(new Def("Y",Native.Y,land?.685f:.595f,land?.60f:.665f,60,60,0,GREEN));
+                  d.add(new Def("X",Native.X,land?.80f:.74f,land?.42f:.52f,60,60,0,BLUE));
+                  d.add(new Def("L",Native.L,land?.08f:.09f,land?.22f:.30f,84,48,1,GREY));
+                  d.add(new Def("R",Native.R,land?.92f:.91f,land?.22f:.30f,84,48,1,GREY)); }
         return d;
     }
     // v11: posiciones nuevas; se descartan las del diseño cuadrado anterior.
@@ -182,6 +193,9 @@ public class EmulatorActivity extends Activity {
                 insetT=Math.max(insetT,cut.getSafeInsetTop());
                 insetR=Math.max(insetR,cut.getSafeInsetRight());
                 insetB=Math.max(insetB,cut.getSafeInsetBottom()); }
+            if(editBar!=null){ // la barra de edición tampoco bajo el corte
+                FrameLayout.LayoutParams lp=(FrameLayout.LayoutParams)editBar.getLayoutParams();
+                lp.topMargin=insetT+(int)dp(8); editBar.setLayoutParams(lp); }
             layoutPad(); return in; });
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         root.addOnLayoutChangeListener((v,l,t,r,bt,ol,ot,or,ob)->{
@@ -1229,7 +1243,7 @@ public class EmulatorActivity extends Activity {
             editBar.addView(row);
             FrameLayout.LayoutParams lp=new FrameLayout.LayoutParams(-2,-2,
                 Gravity.TOP|Gravity.CENTER_HORIZONTAL);
-            lp.topMargin=(int)dp(8);
+            lp.topMargin=insetT+(int)dp(8);
             root.addView(editBar,lp);
         }
         editBar.setVisibility(View.VISIBLE); root.bringChildToFront(editBar);
@@ -1387,11 +1401,15 @@ public class EmulatorActivity extends Activity {
     }
     @Override protected void onPause(){
         super.onPause(); paused=true; // no emular/sonar en segundo plano
+        if(rom==null)return; // juego no encontrado: nada que guardar
         clearAllButtons(); Native.clearAudio();
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         if(audio!=null)try{audio.pause();audio.flush();}catch(Exception ignored){}
-        saveRam();
-        long t=prefs.getLong("time_"+rom.getName(),0)+(System.currentTimeMillis()-startedAt);
+        if(running)saveRam();
+        // startedAt=0 si el núcleo no cargó: antes sumaba la fecha entera
+        // como tiempo jugado y las estadísticas salían absurdas.
+        long played=startedAt>0?Math.max(0,System.currentTimeMillis()-startedAt):0;
+        long t=prefs.getLong("time_"+rom.getName(),0)+played;
         prefs.edit().putLong("time_"+rom.getName(),t).apply(); startedAt=System.currentTimeMillis();
         long totalAll=0; for(Map.Entry<String,?> e:prefs.getAll().entrySet())
             if(e.getKey().startsWith("time_")&&e.getValue() instanceof Long)totalAll+=(Long)e.getValue();
@@ -1400,6 +1418,9 @@ public class EmulatorActivity extends Activity {
     }
     @Override protected void onDestroy(){
         running=false; paused=true; Extras.dialogHook=null; cancelPendingHide();
+        if(openDlg!=null&&openDlg.isShowing())openDlg.dismiss();
+        openDlg=null;
+        if(rom==null){ super.onDestroy(); return; }
         if(inputManager!=null)try{inputManager.unregisterInputDeviceListener(padListener);}
             catch(Exception ignored){}
         clearAllButtons(); if(mpMode!=0)stopMp();

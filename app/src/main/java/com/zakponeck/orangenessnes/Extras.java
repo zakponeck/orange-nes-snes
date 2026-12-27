@@ -21,10 +21,14 @@ final class Extras {
     private Extras(){}
     // EmulatorActivity lo conecta para pausar el juego con diálogos de Extras
     static java.util.function.Consumer<Boolean> dialogHook;
+    static AlertDialog openDlg;
     static AlertDialog showDlg(AlertDialog.Builder b){
+        // Un solo diálogo de Extras a la vez: el nuevo reemplaza al anterior.
+        if(openDlg!=null&&openDlg.isShowing())openDlg.dismiss();
         if(dialogHook!=null)dialogHook.accept(true);
-        AlertDialog d=b.create();
-        d.setOnDismissListener(x->{ if(dialogHook!=null)dialogHook.accept(false); });
+        AlertDialog d=b.create(); openDlg=d;
+        d.setOnDismissListener(x->{ if(openDlg==d)openDlg=null;
+            if(dialogHook!=null)dialogHook.accept(false); });
         d.show(); return d;
     }
     static final String[][] ACH={
@@ -149,9 +153,11 @@ final class Extras {
                             throw new IOException("usuario o API key no válidos");
                         String sum=fu+": "+pts+" puntos hardcore, "+soft+" softcore";
                         p.edit().putString("ra_summary",sum).apply();
-                        a.runOnUiThread(()->{Toast.makeText(a,sum,Toast.LENGTH_LONG).show();showAchievements(a);});
-                    }catch(Exception e){ a.runOnUiThread(()->
-                        Toast.makeText(a,"RetroAchievements falló: "+e.getMessage(),Toast.LENGTH_LONG).show()); }
+                        a.runOnUiThread(()->{ if(a.isFinishing()||a.isDestroyed())return;
+                            Toast.makeText(a,sum,Toast.LENGTH_LONG).show();showAchievements(a);});
+                    }catch(Exception e){ a.runOnUiThread(()->{
+                        if(!a.isFinishing()&&!a.isDestroyed())
+                        Toast.makeText(a,"RetroAchievements falló: "+e.getMessage(),Toast.LENGTH_LONG).show(); }); }
                 }).start();
             }).setNegativeButton("Cancelar",null));
     }
@@ -230,9 +236,11 @@ final class Extras {
                     File dest=new File(dir,MainActivity.base(rom)+".png");
                     if(!okc||tmp.length()==0||!tmp.renameTo(dest)){
                         tmp.delete(); throw new IOException("no se pudo guardar la carátula"); }
-                    a.runOnUiThread(()->{Toast.makeText(a,"Carátula descargada ✓",Toast.LENGTH_SHORT).show();done.run();});
-                }catch(Exception e){ a.runOnUiThread(()->
-                    Toast.makeText(a,"Carátula: "+e.getMessage()+" (revisa el nombre exacto)",Toast.LENGTH_LONG).show()); }
+                    a.runOnUiThread(()->{ if(a.isFinishing()||a.isDestroyed())return;
+                        Toast.makeText(a,"Carátula descargada ✓",Toast.LENGTH_SHORT).show();done.run();});
+                }catch(Exception e){ a.runOnUiThread(()->{
+                    if(!a.isFinishing()&&!a.isDestroyed())
+                    Toast.makeText(a,"Carátula: "+e.getMessage()+" (revisa el nombre exacto)",Toast.LENGTH_LONG).show(); }); }
             }).start()).setNegativeButton("Cancelar",null));
     }
     static void shortcut(Activity a,File rom,Bitmap cover){

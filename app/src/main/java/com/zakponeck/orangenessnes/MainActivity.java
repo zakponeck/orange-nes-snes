@@ -51,6 +51,18 @@ public class MainActivity extends Activity {
     // ya no hace que el siguiente respaldo exporte el .sav por error
     AlertDialog scanDialog; TextView scanProgress;
     int lastConverted=0; long lastFreedBytes=0; // copias internas -> referencias
+    // Un solo diálogo a la vez: tocar dos opciones seguidas (o que un
+    // trabajo en fondo termine mientras abres otro menú) ya no apila
+    // diálogos; el nuevo reemplaza al anterior.
+    AlertDialog openDlg; long lastPlayAt=0, lastDrawerTapAt=0;
+    boolean importing=false, updating=false;
+    AlertDialog showDlg(AlertDialog.Builder b){
+        if(isFinishing()||isDestroyed())return null;
+        if(openDlg!=null&&openDlg.isShowing())openDlg.dismiss();
+        AlertDialog d=b.create(); openDlg=d;
+        d.setOnDismissListener(x->{ if(openDlg==d)openDlg=null; });
+        d.show(); return d;
+    }
 
     int dp(float v){ return Math.round(v*getResources().getDisplayMetrics().density); }
     File romsDir(){ File f=new File(getFilesDir(),"roms"); f.mkdirs(); return f; }
@@ -152,7 +164,11 @@ public class MainActivity extends Activity {
         b.setContentDescription(t);
         GradientDrawable g=new GradientDrawable(); g.setColor(Color.TRANSPARENT);
         g.setCornerRadius(dp(12)); b.setBackground(g);
-        b.setOnClickListener(v->{ setDrawer(false,true); action.run(); });
+        b.setOnClickListener(v->{
+            // Doble toque rápido en la barra ya no abre dos selectores/menús.
+            long now=android.os.SystemClock.uptimeMillis();
+            if(now-lastDrawerTapAt<500)return; lastDrawerTapAt=now;
+            setDrawer(false,true); action.run(); });
         LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);
         lp.setMargins(0,dp(1),0,dp(1)); b.setLayoutParams(lp); return b;
     }
@@ -257,7 +273,14 @@ public class MainActivity extends Activity {
         View div2=new View(this); div2.setBackgroundColor(Color.rgb(58,54,77));
         LinearLayout.LayoutParams d2lp=new LinearLayout.LayoutParams(-1,dp(1));
         d2lp.setMargins(0,dp(10),0,dp(8)); drawerInner.addView(div2,d2lp);
-        drawerInner.addView(drawerItem("▦  Biblioteca",()->{}));
+        drawerInner.addView(drawerItem("▦  Biblioteca",()->{
+            // Ya estás aquí: vuelve a Todos, limpia búsqueda y sube al inicio
+            // (antes era un botón muerto que solo cerraba la barra).
+            filter="Todos"; highlightName=null;
+            if(search!=null&&search.getText().length()>0)search.setText("");
+            applyFilter();
+            if(list!=null)list.post(()->list.setSelection(0));
+        }));
         drawerInner.addView(drawerItem("＋  Importar ROMs",()->pick(REQ_IMPORT,true)));
         drawerInner.addView(drawerItem("🔎  Escanear carpeta / SD",()->
             startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE),REQ_SCAN)));
@@ -504,13 +527,17 @@ public class MainActivity extends Activity {
         coverCache.put(key,b); return b;
     }
     void play(File f){
+        // Doble toque en la fila/▶ ya no abre dos veces el emulador.
+        long now=android.os.SystemClock.uptimeMillis();
+        if(now-lastPlayAt<900)return; lastPlayAt=now;
+        if(!f.isFile()){ toast("Ese juego ya no está en la biblioteca"); refresh(); return; }
         Intent i=new Intent(this,EmulatorActivity.class);
         i.putExtra("rom",f.getAbsolutePath()); i.putExtra("snes",isSnes(f));
         startActivity(i);
     }
     void gameMenu(File f){
         boolean fav=prefs.getBoolean("fav_"+f.getName(),false);
-        new AlertDialog.Builder(this).setTitle(base(f))
+        showDlg(new AlertDialog.Builder(this).setTitle(base(f))
             .setItems(new String[]{"▶ Jugar",fav?"Quitar favorito":"★ Favorito","🖼 Poner carátula",
                 "🌐 Carátula online (solo si la pides)","🩹 Aplicar parche IPS/UPS/BPS",
                 isSnes(f)?"💿 Importar MSU-1 (.msu/.pcm)":"🖼 Importar HD pack ZIP",
@@ -529,10 +556,10 @@ public class MainActivity extends Activity {
                 else if(w==8)exportSav(f);
                 else if(w==9)confirmDelete(f);
                 else credits();
-            }).show();
+            }));
     }
     void peripheralsInfo(){
-        new AlertDialog.Builder(this).setTitle("🎯 Periféricos y packs")
+        showDlg(new AlertDialog.Builder(this).setTitle("🎯 Periféricos y packs")
             .setMessage("En el juego: ☰ → Periférico.\n\n"
             +"👥 Multitap (SNES) / Four Score (NES): hasta 4 jugadores con mandos "
             +"Bluetooth/USB; cada mando nuevo se asigna P1, P2, P3, P4.\n\n"
@@ -543,7 +570,7 @@ public class MainActivity extends Activity {
             +"🖼 HD packs (NES): mantén pulsado el juego → Importar HD pack ZIP "
             +"(debe contener hires.txt). Se aplica al abrir el juego.\n\n"
             +"🎨 Skins y shaders: en el juego, ☰ → Skin / Shader.")
-            .setPositiveButton("OK",null).show();
+            .setPositiveButton("OK",null));
     }
     boolean hasMsu(File f){
         return isSnes(f)&&new File(f.getParentFile(),base(f)+".msu").isFile();
@@ -556,15 +583,15 @@ public class MainActivity extends Activity {
             Presentation.PREF_KEY,Presentation.DEFAULT));
     }
     void pickPresentation(){
-        new AlertDialog.Builder(this).setTitle("🖥 Resolución de presentación")
+        showDlg(new AlertDialog.Builder(this).setTitle("🖥 Resolución de presentación")
             .setSingleChoiceItems(Presentation.LABELS,presentationMode(),(d,w)->{
                 prefs.edit().putInt(Presentation.PREF_KEY,w).apply();
                 d.dismiss();
                 toast("Resolución: "+Presentation.NAMES[w]+" · "+Presentation.NOTE);
-            }).show();
+            }));
     }
     void settings(){
-        new AlertDialog.Builder(this).setTitle("⚙ Ajustes")
+        showDlg(new AlertDialog.Builder(this).setTitle("⚙ Ajustes")
             .setMessage("Orange NES+SNES v"+appVersion()+"\nCréditos: zakponeck\nvargvikernes05@gmail.com\n\n"+
             "NES: FCEUmm (libretro), GPL-2.0.\nSNES: bsnes-mercury (libretro), GPL-3.0.\n"+
             "Puente libretro propio. Licencias completas dentro del APK (assets).\n\n"+
@@ -579,16 +606,18 @@ public class MainActivity extends Activity {
             "No incluye juegos, ROMs ni BIOS. Usa solo copias de tus propios cartuchos.")
             .setNeutralButton("🖥 Resolución: "+Presentation.NAMES[presentationMode()],
                 (d,w)->pickPresentation())
-            .setPositiveButton("OK",null).show();
+            .setPositiveButton("OK",null));
     }
     String appVersion(){
         try{ return getPackageManager().getPackageInfo(getPackageName(),0).versionName; }
-        catch(Exception e){ return "1.6.0"; }
+        catch(Exception e){ return "1.6.1"; }
     }
     /** Actualización manual (solo si la pides): consulta el último Release
      *  de GitHub y, si hay versión nueva, ofrece descargar el APK firmado
      *  con la misma firma (instala encima conservando tus datos). */
     void checkUpdate(){
+        if(updating){ toast("Ya estoy buscando actualización…"); return; }
+        updating=true;
         toast("Buscando actualización…");
         new Thread(()->{
             try{
@@ -615,12 +644,12 @@ public class MainActivity extends Activity {
                 final String latest=tag==null?"":tag.replaceFirst("^v","");
                 final String url=apk!=null?apk:page;
                 final String current=appVersion();
-                runOnUiThread(()->{
+                runOnUiThread(()->{ updating=false;
                     if(isFinishing()||isDestroyed())return; // diálogo tardío = cierre
                     if(latest.isEmpty()||url==null){
                         toast("No se pudo leer la última versión"); return; }
                     if(compareVersions(latest,current)>0){
-                        new AlertDialog.Builder(this)
+                        showDlg(new AlertDialog.Builder(this)
                             .setTitle("🔄 Actualización v"+latest)
                             .setMessage("Tienes la v"+current+". La v"+latest
                                 +" se instala encima con la misma firma y conserva "
@@ -629,10 +658,10 @@ public class MainActivity extends Activity {
                                 try{ startActivity(new Intent(Intent.ACTION_VIEW,
                                     Uri.parse(url))); }
                                 catch(Exception e){ toast("No se pudo abrir la descarga"); } })
-                            .setNegativeButton("Ahora no",null).show();
+                            .setNegativeButton("Ahora no",null));
                     } else toast("Ya tienes la última versión (v"+current+") ✓");
                 });
-            }catch(Exception e){ runOnUiThread(()->{
+            }catch(Exception e){ runOnUiThread(()->{ updating=false;
                 if(!isFinishing()&&!isDestroyed())
                     toast("Actualización: "+e.getMessage()); }); }
         }).start();
@@ -656,14 +685,14 @@ public class MainActivity extends Activity {
             n=n*10+(s.charAt(i)-'0'); return n;
     }
     void credits(){
-        new AlertDialog.Builder(this).setTitle("Créditos")
+        showDlg(new AlertDialog.Builder(this).setTitle("Créditos")
             .setMessage("Orange NES+SNES de zakponeck\nvargvikernes05@gmail.com\n\nNES: FCEUmm (libretro), GPL-2.0.\n"+
             "SNES: bsnes-mercury (libretro), GPL-3.0.\nPuente libretro propio.\n\n"+
             "No incluye juegos, ROMs ni BIOS. Usa solo copias de tus propios cartuchos.")
-            .setPositiveButton("OK",null).show();
+            .setPositiveButton("OK",null));
     }
     void confirmDelete(File f){
-        new AlertDialog.Builder(this).setTitle("Borrar "+base(f)+"?")
+        showDlg(new AlertDialog.Builder(this).setTitle("Borrar "+base(f)+"?")
             .setMessage(RomRef.isRef(f)
                 ?"Se quita de la biblioteca. Tu ZIP/ROM original no se borra; estados y .sav se conservan."
                 :"Se borra la copia interna antigua. Estados y .sav se conservan.")
@@ -672,7 +701,7 @@ public class MainActivity extends Activity {
                     toast("Juego borrado"); }
                 else toast("No se pudo borrar "+base(f));
                 refresh(); })
-            .setNegativeButton("Cancelar",null).show();
+            .setNegativeButton("Cancelar",null));
     }
     void exportSav(File f){
         File sav=new File(getFilesDir(),"saves/"+base(f)+".sav");
@@ -682,7 +711,7 @@ public class MainActivity extends Activity {
         exportSavFile=sav; startActivityForResult(i,REQ_EXPORT);
     }
     void syncDialog(){
-        new AlertDialog.Builder(this).setTitle("Sync y respaldo")
+        showDlg(new AlertDialog.Builder(this).setTitle("Sync y respaldo")
             .setItems(new String[]{"Exportar respaldo ZIP (saves+estados+carátulas)",
                 "Importar respaldo ZIP","WebDAV: subir respaldo","WebDAV: bajar respaldo",
                 "Configurar WebDAV","Sync: guardar versión local","Sync: restaurar versión local"},(d,w)->{
@@ -697,7 +726,7 @@ public class MainActivity extends Activity {
                 else if(w==4)webdavConfig();
                 else if(w==5)localVersion(true);
                 else localVersion(false);
-            }).show();
+            }));
     }
     void localVersion(boolean save){
         File dir=new File(getFilesDir(),"backups"); dir.mkdirs();
@@ -723,14 +752,14 @@ public class MainActivity extends Activity {
             String[] names=new String[fs.length];
             for(int i=0;i<fs.length;i++)names[i]=new Date(fs[i].lastModified())+" · "+(fs[i].length()/1024)+" KB";
             final File[] versions=fs;
-            new AlertDialog.Builder(this).setTitle("Restaurar versión local")
+            showDlg(new AlertDialog.Builder(this).setTitle("Restaurar versión local")
                 .setItems(names,(d,w)->new Thread(()->{
                     try(InputStream in=new FileInputStream(versions[w])){
                         int n=readBackup(in);
                         runOnUiThread(()->{toast("Restaurado ✓ ("+n+" archivos)");refresh();});
                     }catch(Exception e){ runOnUiThread(()->
                         toast("Error: "+e.getMessage())); }
-                }).start()).show();
+                }).start()));
         }
     }
     EditText field(String hint){
@@ -753,12 +782,12 @@ public class MainActivity extends Activity {
         pass.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);
         pass.setText(prefs.getString("dav_pass","")); // guardar sin reescribirla no la borra
         col.addView(pass);
-        new AlertDialog.Builder(this).setTitle("WebDAV").setView(col)
+        showDlg(new AlertDialog.Builder(this).setTitle("WebDAV").setView(col)
             .setPositiveButton("Guardar",(d,w)->prefs.edit()
                 .putString("dav_url",url.getText().toString().trim())
                 .putString("dav_user",user.getText().toString().trim())
                 .putString("dav_pass",pass.getText().toString()).apply())
-            .setNegativeButton("Cancelar",null).show();
+            .setNegativeButton("Cancelar",null));
     }
     void webdav(boolean upload){
         String url=prefs.getString("dav_url",""), user=prefs.getString("dav_user",""),
@@ -928,48 +957,64 @@ public class MainActivity extends Activity {
                 catch(Exception ignored){}
                 prefs.edit().putString("scan_tree",tree.toString()).apply();
                 lastImported.clear(); scanTreeAsync(tree); return; }
-            if(req==REQ_EXPORT){
-                File sav=exportSavFile; exportSavFile=null;
-                int count=-1;
-                try(OutputStream o=getContentResolver().openOutputStream(data.getData())){
-                    if(o==null)throw new IOException("no se pudo abrir el destino");
-                    if(sav!=null){ try(InputStream in=new FileInputStream(sav)){copy(in,o);} }
-                    else count=writeBackup(o);
-                }
-                if(count==0)toast("Respaldo exportado, pero aún no había saves/estados/carátulas");
-                else toast(count>0?"Respaldo exportado ✓ ("+count+" archivos)":"Exportado ✓");
-                return;
-            }
-            if(req==REQ_HDPACK){
-                List<Uri> one=new ArrayList<>();
-                if(data.getData()!=null)one.add(data.getData());
-                for(Uri u:one)importHdPack(u);
-                refresh(); return;
-            }
-            if(req==REQ_IMPORT||req==REQ_PATCH) lastImported.clear();
-            List<Uri> uris=new ArrayList<>();
-            if(data.getClipData()!=null)
-                for(int i=0;i<data.getClipData().getItemCount();i++)
-                    uris.add(data.getClipData().getItemAt(i).getUri());
-            else if(data.getData()!=null) uris.add(data.getData());
-            int n=0; lastConverted=0; lastFreedBytes=0;
-            for(Uri u:uris){
-                if(req==REQ_IMPORT) takePersistable(u);
-                if(req==REQ_COVER){ if(importCover(u))n++; }
-                else if(req==REQ_PATCH){ applyPatchFile(u); n++; }
-                else if(req==REQ_IMPORT_ZIP){
-                    try(InputStream in=getContentResolver().openInputStream(u)){
-                        if(in==null)throw new IOException("no se pudo abrir el respaldo");
-                        n+=readBackup(in); }
-                } else if(req==REQ_MSU){ n+=importUri(u); }
-                else n+=importUri(u);
-            }
-            if(n>0)toast(req==REQ_IMPORT_ZIP?"Respaldo importado ✓ ("+n+" archivos)"
-                :"Importado: "+n+(lastConverted>0?" · 🧹 "+lastConverted
-                    +" copia(s) liberadas ("+formatBytes(lastFreedBytes)+")":""));
-            else toast("Nada importado: formato no válido, archivo vacío o imagen dañada");
-            if((req==REQ_IMPORT||req==REQ_PATCH)&&n>0) showImported(); else refresh();
-        }catch(Exception e){ toast("Error: "+e.getMessage()); }
+            // Todo lo demás (importar ZIP/ROMs, parche, HD pack, respaldo)
+            // va en hilo fondo: antes corría en el hilo principal y un ZIP
+            // grande congelaba la biblioteca hasta el aviso de Android.
+            if(importing){ toast("Espera: ya estoy importando…"); return; }
+            importing=true;
+            if(status!=null)status.setText("Importando… no cierres Orange NES+SNES");
+            final Intent result=data;
+            new Thread(()->{
+                String message=null; int imported=0;
+                try{
+                    if(req==REQ_EXPORT){
+                        File sav=exportSavFile; exportSavFile=null;
+                        int count=-1;
+                        try(OutputStream o=getContentResolver().openOutputStream(result.getData())){
+                            if(o==null)throw new IOException("no se pudo abrir el destino");
+                            if(sav!=null){ try(InputStream in=new FileInputStream(sav)){copy(in,o);} }
+                            else count=writeBackup(o);
+                        }
+                        message=count==0?"Respaldo exportado, pero aún no había saves/estados/carátulas"
+                            :count>0?"Respaldo exportado ✓ ("+count+" archivos)":"Exportado ✓";
+                    } else if(req==REQ_HDPACK){
+                        if(result.getData()!=null)message=importHdPack(result.getData());
+                    } else {
+                        if(req==REQ_IMPORT||req==REQ_PATCH) lastImported.clear();
+                        List<Uri> uris=new ArrayList<>();
+                        if(result.getClipData()!=null)
+                            for(int i=0;i<result.getClipData().getItemCount();i++)
+                                uris.add(result.getClipData().getItemAt(i).getUri());
+                        else if(result.getData()!=null) uris.add(result.getData());
+                        int n=0; lastConverted=0; lastFreedBytes=0;
+                        for(Uri u:uris){
+                            if(req==REQ_IMPORT) takePersistable(u);
+                            if(req==REQ_COVER){ if(importCover(u))n++; }
+                            else if(req==REQ_PATCH){ message=applyPatchFile(u); n++; }
+                            else if(req==REQ_IMPORT_ZIP){
+                                try(InputStream in=getContentResolver().openInputStream(u)){
+                                    if(in==null)throw new IOException("no se pudo abrir el respaldo");
+                                    n+=readBackup(in); }
+                            } else n+=importUri(u);
+                        }
+                        imported=n;
+                        if(message==null||message.isEmpty())
+                            message=n>0?(req==REQ_IMPORT_ZIP
+                                ?"Respaldo importado ✓ ("+n+" archivos)"
+                                :"Importado: "+n+(lastConverted>0?" · 🧹 "+lastConverted
+                                    +" copia(s) liberadas ("+formatBytes(lastFreedBytes)+")":""))
+                                :"Nada importado: formato no válido, archivo vacío o imagen dañada";
+                    }
+                }catch(Exception e){ message="Error: "+e.getMessage(); }
+                final String done=message; final int doneN=imported;
+                runOnUiThread(()->{ importing=false;
+                    if(isFinishing()||isDestroyed())return;
+                    if(done!=null&&!done.isEmpty())toast(done);
+                    if((req==REQ_IMPORT||req==REQ_PATCH)&&doneN>0)showImported();
+                    else refresh();
+                });
+            },"orange-import").start();
+        }catch(Exception e){ importing=false; toast("Error: "+e.getMessage()); }
     }
     String displayName(Uri u){
         try(Cursor c=getContentResolver().query(u,null,null,null,null)){
@@ -1187,7 +1232,7 @@ public class MainActivity extends Activity {
             +"(tamaño y CRC) se convierte en referencia y se libera su "
             +"espacio. No se borran originales, partidas ni estados. "
             +"Si mueves o borras el original, ese juego pedirá reimportarlo.";
-        new AlertDialog.Builder(this)
+        showDlg(new AlertDialog.Builder(this)
             .setTitle("🧹 Liberar espacio · ZIP sin duplicar")
             .setMessage(msg)
             .setPositiveButton("Liberar espacio",(d,w)->{
@@ -1206,7 +1251,7 @@ public class MainActivity extends Activity {
                     });
                 }).start();
             })
-            .setNegativeButton("Cancelar",null).show();
+            .setNegativeButton("Cancelar",null));
     }
     boolean isRom(String n){ n=n.toLowerCase(Locale.ROOT);
         for(String e:EXT) if(n.endsWith(e))return true; return false; }
@@ -1225,8 +1270,8 @@ public class MainActivity extends Activity {
         }finally{ if(tmp.exists())tmp.delete(); }
         Extras.unlock(this,"pack");
     }
-    void importHdPack(Uri u) throws IOException {
-        if(coverTarget==null)return;
+    String importHdPack(Uri u) throws IOException {
+        if(coverTarget==null)return "";
         File target=coverTarget; coverTarget=null;
         File tmp=new File(getCacheDir(),"hdpack-tmp-"+System.nanoTime()); tmp.mkdirs();
         try{
@@ -1245,26 +1290,25 @@ public class MainActivity extends Activity {
                 }
             }
             File hires=findFile(tmp,"hires.txt",0);
-            if(hires==null){toast("HD pack inválido: falta hires.txt");return;}
+            if(hires==null)return "HD pack inválido: falta hires.txt";
             // Montar el pack nuevo aparte y cambiarlo de golpe: si algo falla
             // el pack anterior sigue intacto (antes se borraba primero).
             File parent=new File(getFilesDir(),"system/HdPacks"); parent.mkdirs();
             File staged=new File(parent,".staged-"+System.nanoTime());
             staged.mkdirs(); copyTree(hires.getParentFile(),staged);
             if(!new File(staged,"hires.txt").isFile()){
-                deleteTree(staged); toast("HD pack inválido: falta hires.txt"); return; }
+                deleteTree(staged); return "HD pack inválido: falta hires.txt"; }
             File dest=new File(parent,base(target));
             File old=new File(parent,".old-"+System.nanoTime());
             boolean movedOld=!dest.exists()||dest.renameTo(old);
             if(!movedOld||!staged.renameTo(dest)){
                 if(movedOld&&old.exists()&&!dest.exists())old.renameTo(dest);
                 deleteTree(staged);
-                toast("No se pudo instalar el HD pack (el anterior se conserva)");
-                return;
+                return "No se pudo instalar el HD pack (el anterior se conserva)";
             }
             deleteTree(old);
             Extras.unlock(this,"pack");
-            toast("HD pack importado ✓ para "+base(target));
+            return "HD pack importado ✓ para "+base(target);
         }finally{ deleteTree(tmp); }
     }
     File findFile(File d,String name,int depth){
@@ -1339,8 +1383,8 @@ public class MainActivity extends Activity {
             moveAtomic(tmp,dest); return true;
         }finally{ if(tmp.exists())tmp.delete(); bmp.recycle(); }
     }
-    void applyPatchFile(Uri u) throws Exception {
-        if(coverTarget==null)return;
+    String applyPatchFile(Uri u) throws Exception {
+        if(coverTarget==null)return "";
         String name=displayName(u);
         byte[] rom=RomLoader.load(this,coverTarget); // desde el original, sin duplicar
         byte[] patch;
@@ -1352,7 +1396,7 @@ public class MainActivity extends Activity {
         EmulatorActivity.writeAll(dest,out);
         if(!lastImported.contains(dest.getName())) lastImported.add(dest.getName());
         coverTarget=null; Extras.unlock(this,"patch");
-        toast("ROM parcheada creada: "+dest.getName()+" (original intacta)");
+        return "ROM parcheada creada: "+dest.getName()+" (original intacta)";
     }
     boolean importCover(Uri u) throws IOException {
         if(coverTarget==null)return false;
@@ -1450,6 +1494,8 @@ public class MainActivity extends Activity {
         scanCancel=true; // no seguir importando con la pantalla destruida
         if(scanDialog!=null&&scanDialog.isShowing())scanDialog.dismiss();
         scanDialog=null;
+        if(openDlg!=null&&openDlg.isShowing())openDlg.dismiss();
+        openDlg=null;
         if(pendingFilter!=null) ui.removeCallbacks(pendingFilter);
         coverExec.shutdownNow(); super.onDestroy(); }
 }
