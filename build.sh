@@ -16,6 +16,17 @@ echo "bsnes-mercury $(git -C "$WORK/bsnes" rev-parse HEAD)"
 cp "$WORK/bsnes/LICENSE" app/src/main/assets/LICENSE-bsnes-mercury.txt || true
 cp "$WORK/fceumm/Copying" app/src/main/assets/LICENSE-FCEUmm.txt
 
+# REUSE_LIBS=1: reutiliza libfceumm/libbsnes/liborange ya compiladas en
+# .build/apk/lib (pulido solo Java; recompilar núcleos satura la máquina).
+if [ "${REUSE_LIBS:-}" = "1" ]; then
+  for ABI in $ABIS; do
+    for lib in libfceumm.so libbsnes.so liborange.so; do
+      [ -f "$WORK/apk/lib/$ABI/$lib" ] || {
+        echo "REUSE_LIBS=1 pero falta $lib de $ABI en $WORK/apk/lib"; exit 1; }
+    done
+  done
+  echo "Reutilizando núcleos existentes (sin recompilar FCEUmm/bsnes)"
+else
 rm -rf "$WORK/apk"; mkdir -p "$WORK/apk/lib"
 for ABI in $ABIS; do
   echo "=== NES FCEUmm $ABI ==="
@@ -49,6 +60,7 @@ for ABI in $ABIS; do
     "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip" --strip-unneeded "$so" || true
   done
 done
+fi
 
 # 2) Recursos + Java -> dex
 BT="$ANDROID_HOME/build-tools/35.0.0"; PLATFORM="$ANDROID_HOME/platforms/android-35/android.jar"

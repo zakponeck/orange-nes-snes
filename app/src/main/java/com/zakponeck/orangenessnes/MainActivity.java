@@ -603,14 +603,25 @@ public class MainActivity extends Activity {
             "🖥 Resolución de presentación: "+Presentation.NAMES[presentationMode()]
             +" (botón de abajo o en el juego, ☰ → Resolución; se guarda y se aplica al momento). "
             +Presentation.NOTE+"\n\n"+
-            "No incluye juegos, ROMs ni BIOS. Usa solo copias de tus propios cartuchos.")
+            "No incluye juegos, ROMs ni BIOS. Usa solo copias de tus propios cartuchos.\n\n"+
+            "✨ Novedades v1.6.2 (pulido): esta pantalla ahora dice qué probar y "+
+            "los límites honestos sin salir de Ajustes, y «Buscar actualización» "+
+            "también vive aquí (antes solo en la barra lateral ☰). Núcleos, "+
+            "controles, saves y estados no cambian: instala encima con la misma firma.\n"+
+            "🧪 Qué probar en tu teléfono: abrir un NES y un SNES, ☰ → Reiniciar "+
+            "juego (con confirmación), Editar controles (ocultar/mostrar un botón), "+
+            "Resolución Original/720p suave y Liberar espacio.\n"+
+            "⚠️ Límites honestos: 480p/720p/1080p suave es presentación bilineal, "+
+            "no render nativo; RetroAchievements es perfil/puntos, sin desbloqueo "+
+            "en servidor; el WiFi pide mismo juego y misma red/VPN.")
             .setNeutralButton("🖥 Resolución: "+Presentation.NAMES[presentationMode()],
                 (d,w)->pickPresentation())
+            .setNegativeButton("🔄 Buscar actualización",(d,w)->checkUpdate())
             .setPositiveButton("OK",null));
     }
     String appVersion(){
         try{ return getPackageManager().getPackageInfo(getPackageName(),0).versionName; }
-        catch(Exception e){ return "1.6.1"; }
+        catch(Exception e){ return "1.6.2"; }
     }
     /** Actualización manual (solo si la pides): consulta el último Release
      *  de GitHub y, si hay versión nueva, ofrece descargar el APK firmado

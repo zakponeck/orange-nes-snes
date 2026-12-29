@@ -3,6 +3,16 @@
 Una sola APK Android con **NES y SNES**, de **zakponeck** (vargvikernes05@gmail.com).
 Créditos también en la app: barra lateral **☰** → **⚙ Ajustes y créditos**.
 
+## v1.6.2 (pulido)
+- **⚙ Ajustes** ahora trae **✨ Novedades, 🧪 Qué probar en tu teléfono y
+  ⚠️ Límites honestos** (480p/720p/1080p suave = presentación bilineal, no
+  render nativo; RetroAchievements = perfil/puntos sin desbloqueo en
+  servidor; WiFi = mismo juego y misma red/VPN), y el botón
+  **🔄 Buscar actualización** también vive en Ajustes (antes solo en ☰).
+- Sin cambios de núcleos, controles, saves ni estados. Misma firma que
+  v1.6.1: instala encima conservando biblioteca y datos. Sin juegos ni BIOS.
+  Compilado no es probado: falta prueba en el realme C75.
+
 - **NES:** núcleo libre **FCEUmm** (libretro), GPL-2.0 — https://github.com/libretro/libretro-fceumm
 - **SNES:** núcleo libre **bsnes-mercury** (libretro), GPL-3.0 — https://github.com/libretro/bsnes-mercury
 - Puente libretro propio, biblioteca con búsqueda/filtros/favoritos, carátulas
